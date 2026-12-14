@@ -1,9 +1,9 @@
 // Game Bot Benchmark (GBB) — Lean multi-edition SPA controller (zero-build ES modules).
-import { initSiteMenu } from "./site-menu.js";
-import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js";
-import { createRaceWidget } from "./race.js";
-import { createPitchLab } from "./pitch-lab.js";
-import { createCodeViewer } from "./code-view.js";
+import { initSiteMenu } from "./site-menu.js?v=2";
+import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=2";
+import { createRaceWidget } from "./race.js?v=2";
+import { createPitchLab } from "./pitch-lab.js?v=2";
+import { createCodeViewer } from "./code-view.js?v=2";
 
 const BASE = document.documentElement.dataset.subroute === "1" ? "../" : "./";
 let lang = localStorage.getItem("gdpl-lang") || ((navigator.language || "en").toLowerCase().startsWith("pl") ? "pl" : "en");

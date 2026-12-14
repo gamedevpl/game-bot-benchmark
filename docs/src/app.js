@@ -1,9 +1,9 @@
 // Game Bot Benchmark (GBB) — Lean multi-edition SPA controller (zero-build ES modules).
 import { initSiteMenu } from "./site-menu.js?v=2";
-import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=3";
+import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=5";
 import { createRaceWidget } from "./race.js?v=2";
 import { createPitchLab } from "./pitch-lab.js?v=2";
-import { createCodeViewer } from "./code-view.js?v=3";
+import { createCodeViewer } from "./code-view.js?v=5";
 
 const BASE = document.documentElement.dataset.subroute === "1" ? "../" : "./";
 let lang = localStorage.getItem("gdpl-lang") || ((navigator.language || "en").toLowerCase().startsWith("pl") ? "pl" : "en");
@@ -271,6 +271,17 @@ async function renderSwosEdition() {
     : `<span class="yt-slot">${tr.ytSoon}</span>`;
 
   const agentPrompt = tr.byogPrompt;
+  const contendersHtml = ["claude_opus_5_5", "gpt6_pro", "gemini"].map((id) => {
+    const m = BOT_META[id];
+    const lines = swosBots[id].lines;
+    return `<div class="versus-chip" style="--bot-col:${m.jersey}">
+      ${jerseySvg(m.jersey, m.trim, "10")}
+      <div class="versus-chip-txt">
+        <strong>${m.name}</strong>
+        <small>${lines} ${lang === "pl" ? "linii" : "lines"} · ${m.player}</small>
+      </div>
+    </div>`;
+  }).join("");
 
   $("appRoot").innerHTML = `
     <section id="overview" class="panel-card accent-top">
@@ -278,7 +289,8 @@ async function renderSwosEdition() {
         <div>
           <p class="kicker">${ed.subtitle[lang]}</p>
           <h2 class="hero-title">Sensible World of <em>Soccer</em></h2>
-          <p class="hero-lede" style="margin-bottom:14px">${ed.summary[lang]}</p>
+          <p class="hero-lede">${ed.summary[lang]}</p>
+          <div class="versus-strip">${contendersHtml}</div>
 
           <div class="swos-preview-box">
             <video src="${BASE}${ed.previewVideo}" autoplay loop muted playsinline preload="auto"></video>
@@ -295,7 +307,7 @@ async function renderSwosEdition() {
             <div class="kpi"><b>${meta.stalls}</b><span>${tr.kpiStalls}</span></div>
           </div>
           <div class="hero-actions">
-            <button type="button" id="spoilerToggle" class="btn-pix" aria-pressed="${spoilerFree ? "true" : "false"}">${spoilerFree ? tr.spoilerHide : tr.spoilerShow}</button>
+            <button type="button" id="spoilerToggle" class="${spoilerFree ? "btn-reveal" : "btn-pix"}">${spoilerFree ? tr.spoilerHide : tr.spoilerShow}</button>
             <a class="btn-link btn-accent" href="#brain-lab">${tr.btnLabShort}</a>
             <a class="btn-link" href="#methodology">${tr.btnRun}</a>
             <a class="btn-link" href="${REPO_URL}" target="_blank" rel="noopener">${tr.btnGithub}</a>
@@ -319,14 +331,18 @@ async function renderSwosEdition() {
             <span class="race-clock" id="raceClock">0'</span>
           </div>
           <div class="guess-bar" id="guessBar" ${spoilerFree ? "" : "hidden"}>
-            <strong id="guessPrompt">${tr.guessPrompt}</strong>
-            <div class="guess-btns" id="guessBtns">
-              <button type="button" class="btn-sm" data-guess="claude_opus_5_5">Claude (136L)</button>
-              <button type="button" class="btn-sm" data-guess="gpt6_pro">GPT-6.3 (601L)</button>
-              <button type="button" class="btn-sm" data-guess="gemini">Gemini 4 (965L)</button>
-              <button type="button" class="btn-sm btn-accent" data-guess="reveal">${tr.guessReveal}</button>
+            <div style="width:100%">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <strong id="guessPrompt">${tr.guessPrompt}</strong>
+                <div class="guess-btns" id="guessBtns">
+                  <button type="button" class="btn-sm" data-guess="claude_opus_5_5">Claude (136L)</button>
+                  <button type="button" class="btn-sm" data-guess="gpt6_pro">GPT-6.3 (601L)</button>
+                  <button type="button" class="btn-sm" data-guess="gemini">Gemini 4 (965L)</button>
+                </div>
+              </div>
+              <button type="button" class="btn-reveal-wide" id="bigRevealBtn" data-guess="reveal">${tr.revealBig}</button>
+              <div class="guess-result" id="guessResult" style="margin-top:6px" hidden></div>
             </div>
-            <div class="guess-result" id="guessResult" hidden></div>
           </div>
         </div>
       </div>
@@ -458,11 +474,10 @@ async function renderSwosEdition() {
     </section>
 
     <section id="methodology" class="panel-card mint-top">
-      <div class="sec-head">
+      <div class="sec-head" style="margin-bottom:14px">
         <div>
           <p class="kicker">${tr.secMethodKicker}</p>
           <h2>${tr.secMethodTitle}</h2>
-          <p class="sec-sub">${tr.secMethodSub}</p>
         </div>
       </div>
       <div class="steps-grid">
@@ -471,7 +486,6 @@ async function renderSwosEdition() {
         <div class="step-card"><span class="step-num">03</span><h3>${tr.m3t}</h3><p>${tr.m3b}</p></div>
         <div class="step-card"><span class="step-num">04</span><h3>${tr.m4t}</h3><p>${tr.m4b}</p></div>
       </div>
-      <div class="byog-callout">${tr.byogWarn}</div>
       <div class="prompt-box">
         <div class="prompt-head">
           <span>${tr.byogPromptTitle}</span>
@@ -488,6 +502,7 @@ async function renderSwosEdition() {
         <a class="btn-link btn-sm btn-pix" href="${BASE}data/swos/csv/statistics.json" download>↓ statistics.json</a>
         <a class="btn-link btn-sm btn-pix" href="${BASE}data/swos/csv/supplement.json" download>↓ supplement.json</a>
       </div>
+      <p class="ci-note">${tr.byogFoot}</p>
     </section>
   `;
 
@@ -533,11 +548,12 @@ async function renderSwosEdition() {
 
   const applySpoilerUI = () => {
     const trNow = T[lang];
-    $("spoilerToggle").setAttribute("aria-pressed", String(spoilerFree));
+    $("spoilerToggle").className = spoilerFree ? "btn-reveal" : "btn-pix";
     $("spoilerToggle").textContent = spoilerFree ? trNow.spoilerHide : trNow.spoilerShow;
     $("standingsGate").hidden = !spoilerFree;
     $("standingsContent").hidden = spoilerFree;
     $("guessBar").hidden = !spoilerFree;
+    $("bigRevealBtn").hidden = !spoilerFree;
     raceWidget.setSpoilerFree(spoilerFree);
   };
 
@@ -546,6 +562,7 @@ async function renderSwosEdition() {
     $("guessResult").hidden = true;
     applySpoilerUI();
     if (spoilerFree) raceWidget.reset();
+    else $("standings").scrollIntoView({ behavior: "smooth" });
   });
 
   const handleGuessClick = (ev) => {
@@ -556,11 +573,14 @@ async function renderSwosEdition() {
     applySpoilerUI();
     if (g !== "reveal") {
       $("guessBar").hidden = false;
+      $("bigRevealBtn").hidden = true;
       $("guessResult").hidden = false;
       $("guessResult").textContent = g === "gpt6_pro" ? T[lang].guessRight : T[lang].guessWrong;
+    } else {
+      $("standings").scrollIntoView({ behavior: "smooth" });
     }
   };
-  $("guessBtns").addEventListener("click", handleGuessClick);
+  $("guessBar").addEventListener("click", handleGuessClick);
   $("gateGuessBtns").addEventListener("click", handleGuessClick);
 
   codeViewer = createCodeViewer({

@@ -567,6 +567,107 @@ table.gbb-table td.neg{color:var(--danger)}
   pointer-events:auto;min-height:24px;padding:2px 6px;font:700 11px/1 var(--pix);
   background:rgba(13,12,23,.86);color:var(--cream);box-shadow:0 0 0 1.5px var(--ink);
 }
+.dna-actions{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
+.dna-actions button{flex:1 1 0}
+
+/* Live OpenSWOS WASM Playable Arena */
+.arena-badge{
+  align-self:flex-start;font:700 11px var(--pix);letter-spacing:.06em;text-transform:uppercase;
+  padding:5px 9px;background:#132a27;color:var(--turquoise);
+  box-shadow:0 0 0 2px var(--ink),inset 0 0 0 1px rgba(35,245,192,.35);
+}
+.arena-shell{
+  display:flex;flex-direction:column;gap:10px;
+}
+.arena-toolbar{
+  display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;
+  padding:10px 12px;background:var(--wall);
+  box-shadow:0 0 0 2px var(--ink),inset 0 0 0 1px #393354;
+}
+.arena-group{
+  display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;
+}
+.arena-group-right{margin-left:auto}
+.arena-lbl{
+  font:700 11px var(--pix);color:var(--muted);text-transform:uppercase;letter-spacing:.06em;
+  padding:0 3px;
+}
+.arena-stage{
+  position:relative;width:100%;max-width:920px;margin:0 auto;background:#111520;
+  box-shadow:0 0 0 3px var(--ink),6px 6px 0 2px rgba(0,0,0,.48);
+  overflow:hidden;
+}
+.arena-stage canvas{
+  display:block;width:100%;height:auto;aspect-ratio:16/10;
+  image-rendering:pixelated;image-rendering:crisp-edges;
+  cursor:crosshair;touch-action:none;
+}
+.arena-overlay{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  padding:16px;background:rgba(12,10,22,.56);
+  -webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);
+}
+.arena-overlay[hidden]{display:none}
+.arena-overlay-card{
+  background:rgba(20,17,34,.95);padding:20px 24px;max-width:520px;width:100%;text-align:center;
+  box-shadow:0 0 0 3px var(--ink),0 0 0 5px rgba(255,191,87,.35),8px 8px 0 3px rgba(0,0,0,.6);
+  display:flex;flex-direction:column;gap:12px;align-items:center;
+}
+.arena-overlay-kicker{
+  font:700 11.5px var(--pix);letter-spacing:.12em;color:var(--turquoise);text-transform:uppercase;
+}
+.arena-overlay-btns{
+  display:flex;gap:10px;flex-wrap:wrap;justify-content:center;width:100%;
+}
+.arena-overlay-btns button{min-height:42px;padding:9px 18px;font-size:14px}
+.arena-overlay-note{
+  margin:0;font:600 12.5px/1.4 var(--sans);color:#c9bedb;
+}
+.arena-stats{
+  display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;justify-content:space-between;
+  padding:8px 12px;background:#161325;
+  box-shadow:0 0 0 2px var(--ink),inset 0 0 0 1px #322c4a;
+  font:700 12px var(--pix);color:#d7cce6;
+}
+.arena-stats b{color:var(--paper)}
+.arena-foot{
+  display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;justify-content:space-between;
+  font:600 12.5px/1.4 var(--sans);color:#b9aecb;
+}
+.arena-keys{color:#e6dcf4;font-family:var(--pix);font-size:11.5px}
+.arena-prov{color:var(--muted);font-size:12px}
+
+/* Mobile virtual gamepad (shown only on touch / narrow viewports) */
+.arena-touch{
+  display:none;align-items:center;justify-content:space-between;gap:16px;
+  padding:10px 14px;background:var(--wall);box-shadow:0 0 0 2px var(--ink);
+  user-select:none;-webkit-user-select:none;touch-action:none;
+}
+.touch-dpad{
+  display:grid;grid-template-columns:repeat(3,46px);grid-template-rows:repeat(3,44px);gap:4px;
+}
+.touch-btn{
+  padding:0;min-height:44px;font:700 16px var(--pix);
+  background:#28233d;color:var(--paper);box-shadow:0 0 0 2px var(--ink);
+}
+.touch-btn:active{background:var(--turquoise);color:var(--ink)}
+.t-up{grid-column:2;grid-row:1}
+.t-left{grid-column:1;grid-row:2}
+.t-right{grid-column:3;grid-row:2}
+.t-down{grid-column:2;grid-row:3}
+.touch-fire{
+  width:96px;height:96px;border-radius:999px;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:2px;
+  font:700 15px var(--pix);background:var(--amber);color:var(--ink);
+  box-shadow:0 0 0 3px var(--ink),4px 4px 0 2px rgba(0,0,0,.45);
+}
+.touch-fire small{font-size:9px;letter-spacing:.06em;opacity:.85}
+.touch-fire:active{transform:translate(2px,2px);background:#ffd073}
+
+@media (hover:none) and (pointer:coarse), (max-width:720px){
+  .arena-touch{display:flex}
+  .arena-group-right{margin-left:0}
+}
 
 /* Footer */
 footer.gbb-footer{

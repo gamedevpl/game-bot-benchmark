@@ -1,9 +1,10 @@
 // Game Bot Benchmark (GBB) — Lean multi-edition SPA controller (zero-build ES modules).
 import { initSiteMenu } from "./site-menu.js?v=2";
-import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=5";
+import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=6";
 import { createRaceWidget } from "./race.js?v=2";
 import { createPitchLab } from "./pitch-lab.js?v=2";
 import { createCodeViewer } from "./code-view.js?v=5";
+import { createSwosArena } from "./swos-arena.js?v=3";
 
 const BASE = document.documentElement.dataset.subroute === "1" ? "../" : "./";
 let lang = localStorage.getItem("gdpl-lang") || ((navigator.language || "en").toLowerCase().startsWith("pl") ? "pl" : "en");
@@ -17,6 +18,7 @@ let swosSummary = null;
 let swosBots = null;
 let raceWidget = null;
 let pitchLab = null;
+let swosArena = null;
 let codeViewer = null;
 let scrollObs = null;
 
@@ -106,6 +108,7 @@ async function ensureSwosData() {
 function cleanupSwosWidgets() {
   raceWidget?.destroy(); raceWidget = null;
   pitchLab?.destroy(); pitchLab = null;
+  swosArena?.destroy(); swosArena = null;
   scrollObs?.disconnect(); scrollObs = null;
   codeViewer = null;
 }
@@ -245,7 +248,10 @@ function renderDnaCards() {
         </div>
       </div>
       <div class="dna-tags">${m.tags[lang].map((tg) => `<span class="dna-tag">${tg}</span>`).join("")}</div>
-      <button type="button" class="btn-sm btn-pix" data-inspect-bot="${labKey}" style="margin-top:4px">${tr.inspectBot}</button>
+      <div class="dna-actions">
+        <button type="button" class="btn-sm btn-accent btn-pix" data-play-bot="${labKey}">${tr.playVsBot}</button>
+        <button type="button" class="btn-sm btn-pix" data-inspect-bot="${labKey}">${tr.inspectBot}</button>
+      </div>
     </article>`;
   }).join("");
 }
@@ -260,6 +266,7 @@ async function renderSwosEdition() {
   $("subnav").hidden = false;
   $("subnavInner").innerHTML = `
     <a href="#overview" class="active">${tr.navRace}</a>
+    <a href="#play-arena">${tr.navArena}</a>
     <a href="#standings">${tr.navStandings}</a>
     <a href="#dna">${tr.navDna}</a>
     <a href="#brain-lab">${tr.navLab}</a>
@@ -308,7 +315,7 @@ async function renderSwosEdition() {
           </div>
           <div class="hero-actions">
             <button type="button" id="spoilerToggle" class="${spoilerFree ? "btn-reveal" : "btn-pix"}">${spoilerFree ? tr.spoilerHide : tr.spoilerShow}</button>
-            <a class="btn-link btn-accent" href="#brain-lab">${tr.btnLabShort}</a>
+            <a class="btn-link btn-accent" href="#play-arena">${tr.btnPlayArena}</a>
             <a class="btn-link" href="#methodology">${tr.btnRun}</a>
             <a class="btn-link" href="${REPO_URL}" target="_blank" rel="noopener">${tr.btnGithub}</a>
           </div>
@@ -344,6 +351,86 @@ async function renderSwosEdition() {
               <div class="guess-result" id="guessResult" style="margin-top:6px" hidden></div>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="play-arena" class="panel-card mint-top">
+      <div class="sec-head" style="margin-bottom:14px">
+        <div>
+          <p class="kicker">${tr.arenaKicker}</p>
+          <h2>${tr.arenaTitle}</h2>
+          <p class="sec-sub">${tr.arenaSub}</p>
+        </div>
+        <span class="arena-badge" id="arenaStatus">OpenSWOS 96/97 WASM · 50 Hz</span>
+      </div>
+
+      <div class="arena-shell">
+        <div class="arena-toolbar">
+          <div class="arena-group">
+            <button type="button" class="btn-sm btn-pix" data-arena-mode="human" aria-pressed="true">${tr.arenaModeHuman}</button>
+            <button type="button" class="btn-sm btn-pix" data-arena-mode="ai" aria-pressed="false">${tr.arenaModeAi}</button>
+          </div>
+
+          <div class="arena-group" id="arenaHumanPick">
+            <span class="arena-lbl">${tr.arenaOppLbl}</span>
+            <button type="button" class="btn-sm" data-human-opp="claude" aria-pressed="false">Claude (Easy)</button>
+            <button type="button" class="btn-sm" data-human-opp="gemini" aria-pressed="true">Gemini 4</button>
+            <button type="button" class="btn-sm" data-human-opp="gpt" aria-pressed="false">GPT-6.3 (Boss)</button>
+          </div>
+
+          <div class="arena-group" id="arenaAiPick" hidden>
+            <button type="button" class="btn-sm" data-ai-p1="gpt" aria-pressed="true">GPT-6.3</button>
+            <button type="button" class="btn-sm" data-ai-p1="gemini" aria-pressed="false">Gemini 4</button>
+            <button type="button" class="btn-sm" data-ai-p1="claude" aria-pressed="false">Claude</button>
+            <span class="arena-lbl">vs</span>
+            <button type="button" class="btn-sm" data-ai-p2="gemini" aria-pressed="true">Gemini 4</button>
+            <button type="button" class="btn-sm" data-ai-p2="gpt" aria-pressed="false">GPT-6.3</button>
+            <button type="button" class="btn-sm" data-ai-p2="claude" aria-pressed="false">Claude</button>
+          </div>
+
+          <div class="arena-group arena-group-right">
+            <button type="button" class="btn-sm btn-pix" data-arena-bal="equal" aria-pressed="true">${tr.arenaBalEqual}</button>
+            <button type="button" class="btn-sm btn-pix" data-arena-bal="bench" aria-pressed="false">${tr.arenaBalBench}</button>
+            <button type="button" class="btn-sm btn-pix" data-arena-len="4" aria-pressed="true">2m</button>
+            <button type="button" class="btn-sm btn-pix" data-arena-len="0" aria-pressed="false">3m</button>
+            <button type="button" class="btn-sm btn-pix" id="arenaXray" aria-pressed="true">X-Ray: ON</button>
+            <button type="button" class="btn-sm btn-pix" id="arenaZoom">Cam: Classic</button>
+            <button type="button" class="btn-sm btn-pix" id="arenaSound" aria-pressed="true">🔊 Sound</button>
+            <button type="button" class="btn-sm btn-pix" id="arenaSpeed" hidden>1×</button>
+            <button type="button" class="btn-sm btn-pix" id="arenaPause">⏸ Pause</button>
+            <button type="button" class="btn-sm btn-pix" id="arenaRestart">${tr.arenaRestart}</button>
+          </div>
+        </div>
+
+        <div class="arena-stage">
+          <canvas id="arenaCanvas" width="760" height="475" aria-label="Live playable OpenSWOS WebAssembly match canvas"></canvas>
+          <div class="arena-overlay" id="arenaOverlay">
+            <div class="arena-overlay-card">
+              <div class="arena-overlay-kicker">OPENSWOS 96/97 · LIVE WEBASSEMBLY</div>
+              <div class="arena-overlay-btns">
+                <button type="button" class="btn-reveal" id="arenaStartHuman">${tr.arenaKickHuman}</button>
+                <button type="button" class="btn-accent btn-pix" id="arenaStartAi">${tr.arenaKickAi}</button>
+              </div>
+              <p class="arena-overlay-note">${tr.arenaOverlayNote}</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="arena-touch" id="arenaTouch">
+          <div class="touch-dpad">
+            <button type="button" class="touch-btn t-up" data-t="up" aria-label="Up">▲</button>
+            <button type="button" class="touch-btn t-left" data-t="left" aria-label="Left">◀</button>
+            <button type="button" class="touch-btn t-right" data-t="right" aria-label="Right">▶</button>
+            <button type="button" class="touch-btn t-down" data-t="down" aria-label="Down">▼</button>
+          </div>
+          <button type="button" class="touch-fire" data-t="fire">FIRE<small>TAP / HOLD</small></button>
+        </div>
+
+        <div class="arena-stats" id="arenaStats"></div>
+        <div class="arena-foot">
+          <span class="arena-keys">${tr.arenaControls}</span>
+          <span class="arena-prov">${tr.arenaProvenance}</span>
         </div>
       </div>
     </section>
@@ -583,6 +670,12 @@ async function renderSwosEdition() {
   $("guessBar").addEventListener("click", handleGuessClick);
   $("gateGuessBtns").addEventListener("click", handleGuessClick);
 
+  swosArena = createSwosArena({
+    rootEl: $("play-arena"),
+    base: BASE,
+    getLang: () => lang,
+  });
+
   codeViewer = createCodeViewer({
     titleEl: $("codeTitle"),
     jumpsEl: $("codeJumps"),
@@ -628,6 +721,11 @@ async function renderSwosEdition() {
         vid.play().catch(() => {});
         snd.textContent = "🔊";
       }
+      return;
+    }
+    const playBot = ev.target.closest("[data-play-bot]");
+    if (playBot) {
+      swosArena?.playAgainst(playBot.dataset.playBot);
       return;
     }
     const insp = ev.target.closest("[data-inspect-bot]");

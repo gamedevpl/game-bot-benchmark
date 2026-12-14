@@ -10,16 +10,17 @@
 #   and usr/lib/x86_64-linux-gnu/libSDL2.so; plus the system's libSDL2-2.0.so.0 at run time)
 #   and, if make is not installed, put its directory on PATH. This is how the first build on the author's box was made.
 #
-# Source: by default the bundled snapshot of upstream (upstream/openswos-ab1a4b3-subset.tar.gz = a git-archive subset
-# of https://github.com/benbaker76/OpenSWOS at commit ab1a4b3355a943f1ee686639b17b0a5ee41ac3a4 + third_party/swosgfx
-# at 4853d81 + third_party/swos-competition-engine at 87b6527). To build from the real upstream instead:  UPSTREAM=git ./build_engine.sh  (needs network + git).
+# Source: by default (`UPSTREAM=git`), clones the exact pinned upstream commits of
+# https://github.com/benbaker76/OpenSWOS (ab1a4b3355a943f1ee686639b17b0a5ee41ac3a4),
+# third_party/swosgfx (4853d81), and third_party/swos-competition-engine (87b6527).
+# Set UPSTREAM=snapshot if you have a local upstream/openswos-ab1a4b3-subset.tar.gz tarball.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUILD="${BUILD_DIR:-$HERE/build}"
 SRC="$BUILD/openswos"
 REV=ab1a4b3355a943f1ee686639b17b0a5ee41ac3a4
 rm -rf "$SRC"; mkdir -p "$BUILD"
-if [ "${UPSTREAM:-snapshot}" = git ]; then
+if [ "${UPSTREAM:-git}" = git ]; then
   git clone https://github.com/benbaker76/OpenSWOS "$SRC"
   git -C "$SRC" checkout "$REV"
   rm -rf "$SRC/third_party/swosgfx"

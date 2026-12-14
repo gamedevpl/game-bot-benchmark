@@ -28,7 +28,7 @@ export const EDITIONS = [
     engine: "OpenSWOS (GPL-3.0) + BYOG SWOS 96/97 data",
     dataDir: "data/swos",
     previewVideo: "media/swos/swos-preview.mp4",
-    youtubeUrl: null, // Paste YouTube URL here once uploaded
+    youtubeUrl: "https://www.youtube.com/@gamedev_pl", // Swap to direct video/playlist URL once published
   },
   {
     id: "swos-rematch",
@@ -183,7 +183,7 @@ export const T = {
     whatIsSwos: "Real 1996/97 OpenSWOS gameplay",
     whatIsSwosDesc: "Top-down retro football at 50 Hz — bots steer 1 of 11 players with only an 8-way stick + 1 fire button.",
     ytSoon: "▶ Full YouTube video soon",
-    ytWatch: "▶ Watch on YouTube ↗",
+    ytWatch: "▶ YouTube @gamedev_pl ↗",
     inspectBot: "Brain Lab ↓",
     playVsBot: "▶ Play vs bot",
     btnPlayArena: "▶ Play vs Bots",
@@ -333,7 +333,7 @@ export const T = {
     whatIsSwos: "Prawdziwy OpenSWOS 96/97",
     whatIsSwosDesc: "Kultowy futbol 2D z 1996 r. w 50 Hz — bot steruje 1 z 11 zawodników wyłącznie 8-kierunkowym drążkiem i 1 przyciskiem.",
     ytSoon: "▶ Pełny film na YouTube wkrótce",
-    ytWatch: "▶ Obejrzyj na YouTube ↗",
+    ytWatch: "▶ YouTube @gamedev_pl ↗",
     inspectBot: "Brain Lab ↓",
     playVsBot: "▶ Zagraj z botem",
     btnPlayArena: "▶ Zagraj z botami",

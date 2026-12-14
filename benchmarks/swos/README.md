@@ -49,10 +49,10 @@ sudo apt install build-essential git patch libsdl2-dev pkg-config bubblewrap pyt
 
 ### Step 1: Build the patched OpenSWOS engine from upstream source
 
-`UPSTREAM=git` clones the exact pinned public commits of `OpenSWOS` (`ab1a4b3`), `swosgfx` (`4853d81`), and `swos-competition-engine` (`87b6527`), applies `engine/patches/0001-swos-bot-league.patch`, and compiles the headless `SWOS.x86_64` binary + `swosdata` asset converter:
+`build_engine.sh` clones the exact pinned public commits of `OpenSWOS` (`ab1a4b3`), `swosgfx` (`4853d81`), and `swos-competition-engine` (`87b6527`), applies `engine/patches/0001-swos-bot-league.patch`, and compiles the headless `SWOS.x86_64` binary + `swosdata` asset converter:
 
 ```bash
-UPSTREAM=git engine/build_engine.sh
+engine/build_engine.sh
 ```
 
 ### Step 2: Supply your legally owned SWOS '96/'97 game data

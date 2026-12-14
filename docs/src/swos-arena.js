@@ -11,7 +11,7 @@
 
 import { createBotById, readWasmBotRawState } from "./bots-js.js?v=1";
 import { createSwosAudio, SFX } from "./swos-audio.js?v=1";
-import { createSwosRenderer, TEAM_KITS } from "./swos-renderer.js?v=1";
+import { createSwosRenderer, TEAM_KITS } from "./swos-renderer.js?v=2";
 
 const DEFAULT_SEEDS = [0x1234, 0x5A5A, 0xC0DE, 0xBEEF, 0x7777, 0x2026, 0xCAFE, 0x9999];
 

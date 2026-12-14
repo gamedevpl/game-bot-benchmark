@@ -654,9 +654,9 @@ static void populate_synthetic_team(TeamGame *tg, const char *teamName, int base
         0, 3, 6, 7, 7
     };
     static const char *kNames[16] = {
-        "KOWALSKI", "NOWAK", "ZIELINSKI", "KAMINSKI", "WISNIEWSKI",
-        "WOJCIK", "KRAWCZYK", "MAZUR", "JANKOWSKI", "LEWANDOWSKI", "BONIEK",
-        "DUDEK", "GLIK", "KRYCHOWIAK", "MILIK", "PIATEK"
+        "PLAYER 1", "PLAYER 2", "PLAYER 3", "PLAYER 4", "PLAYER 5",
+        "PLAYER 6", "PLAYER 7", "PLAYER 8", "PLAYER 9", "PLAYER 10", "PLAYER 11",
+        "SUB 12", "SUB 13", "SUB 14", "SUB 15", "SUB 16"
     };
 
     memset(tg, 0, sizeof(*tg));

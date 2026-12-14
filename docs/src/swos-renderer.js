@@ -46,6 +46,10 @@ export const TEAM_KITS = {
     gkShirt: "#fbbf24",
     accent: "#23f5c0",
     numColor: "#0c1220",
+    roster: [
+      "JOHN C.", "TIM S.", "JON H.", "CHRIS Y.", "ANDREJ K.",
+      "ILYA S.", "YANN L.", "GEOFF H.", "FEI-FEI L.", "YOU", "LINUS T.",
+    ],
   },
   gpt: {
     name: "GPT-6.3",
@@ -54,38 +58,52 @@ export const TEAM_KITS = {
     trim: "#23f5c0",
     shorts: "#162038",
     socks: "#f4f6fb",
-    gkShirt: "#f97316",
+    gkShirt: "#ef4444",
     accent: "#23f5c0",
     numColor: "#141827",
+    roster: [
+      "BRAD L.", "KEVIN W.", "SRINIVAS N.", "WOJCIECH Z.", "JAKUB P.",
+      "MARK C.", "NOAM B.", "FIDJI S.", "BOB M.", "SAM A.", "GREG B.",
+    ],
   },
   gemini: {
     name: "GEMINI 4",
     short: "GEM",
-    shirt: "#3b82f6",
+    shirt: "#2563eb",
     trim: "#ffbf57",
     shorts: "#132347",
     socks: "#ffbf57",
     gkShirt: "#22c55e",
     accent: "#ffbf57",
     numColor: "#ffffff",
+    roster: [
+      "SHANE L.", "KORAY K.", "SUNDAR P.", "NOAM S.", "DAVID S.",
+      "ORIOL V.", "JEFF D.", "SERGEY B.", "LOGAN K.", "DEMIS H.", "JOSH W.",
+    ],
   },
   claude: {
     name: "CLAUDE 5.5",
     short: "CLD",
-    shirt: "#f472b6",
-    trim: "#fff1f8",
-    shorts: "#2c1632",
-    socks: "#f472b6",
+    shirt: "#f97316",
+    trim: "#151423",
+    shorts: "#24172b",
+    socks: "#f97316",
     gkShirt: "#a3e635",
-    accent: "#f472b6",
-    numColor: "#1a0b1d",
+    accent: "#ff73b9",
+    numColor: "#151423",
+    roster: [
+      "TOM B.", "JACK C.", "BEN M.", "SAM M.", "JARED K.",
+      "AMANDA A.", "CHRIS O.", "MIKE K.", "BORIS C.", "DARIO A.", "DANIELA A.",
+    ],
   },
 };
 
-const SQUAD_NAMES = [
-  "KOWALSKI", "NOWAK", "ZIELINSKI", "KAMINSKI", "WISNIEWSKI",
-  "WOJCIK", "KRAWCZYK", "MAZUR", "JANKOWSKI", "LEWANDOWSKI", "BONIEK",
-];
+function playerLabel(kit, slotIdx) {
+  if (slotIdx < 0) return "";
+  const r = kit && kit.roster;
+  const nm = (r && r[slotIdx]) ? r[slotIdx] : `PLAYER ${slotIdx + 1}`;
+  return `${slotIdx + 1} ${nm}`;
+}
 
 function deterministicRand(seed) {
   let s = seed | 0;
@@ -327,7 +345,7 @@ export function createSwosRenderer(canvas) {
       const isT1 = state.lastGoalTeam === state.t1Num;
       const scorerKit = isT1 ? kit1 : kit2;
       const slot = state.lastGoalSlot;
-      const pname = (slot >= 0 && slot < SQUAD_NAMES.length) ? `#${slot + 1} ${SQUAD_NAMES[slot]}` : "";
+      const pname = slot >= 0 ? `#${playerLabel(scorerKit, slot)}` : "";
       const og = (evMask & EV.OWN_GOAL) ? " (OG)" : "";
       goalBanner = {
         text: "GOAL!",
@@ -906,6 +924,30 @@ export function createSwosRenderer(canvas) {
       ctx.fillStyle = "#23f5c0";
       ctx.fillText(state.p1Up ? "▲ ATTACKING UP" : "▼ ATTACKING DOWN", pad + 6, pad + barH + 13.5);
     }
+
+    // Classic SWOS active controlled-player name plates (bottom-left P1, bottom-right P2)
+    const drawPlayerPlate = (slot, kit, alignRight, hasXrayBelow) => {
+      if (slot < 0) return;
+      const txt = playerLabel(kit, slot);
+      ctx.font = "bold 11px monospace";
+      const tw = ctx.measureText(txt).width + 20;
+      const bx = alignRight ? W - tw - pad : pad;
+      const by = hasXrayBelow ? H - 51 : H - 28;
+      ctx.fillStyle = "rgba(15, 13, 24, 0.90)";
+      ctx.fillRect(bx, by, tw, 20);
+      ctx.fillStyle = kit.shirt;
+      ctx.fillRect(alignRight ? bx + tw - 5 : bx, by, 5, 20);
+      ctx.strokeStyle = "#3a3556";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx, by, tw, 20);
+      ctx.fillStyle = "#f4f6fb";
+      ctx.textAlign = "left";
+      ctx.fillText(txt, bx + (alignRight ? 8 : 11), by + 10.5);
+    };
+    const p1HasXr = !!(showXray && xrays && xrays.p1 && xrays.p1.label);
+    const p2HasXr = !!(showXray && xrays && xrays.p2 && xrays.p2.label);
+    drawPlayerPlate(state.c1, kit1, false, p1HasXr);
+    drawPlayerPlate(state.c2, kit2, true, p2HasXr);
 
     // Live AI X-Ray thought badges along bottom
     if (showXray && xrays) {

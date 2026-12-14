@@ -1,9 +1,9 @@
 // Game Bot Benchmark (GBB) — Lean multi-edition SPA controller (zero-build ES modules).
 import { initSiteMenu } from "./site-menu.js?v=2";
-import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=2";
+import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=3";
 import { createRaceWidget } from "./race.js?v=2";
 import { createPitchLab } from "./pitch-lab.js?v=2";
-import { createCodeViewer } from "./code-view.js?v=2";
+import { createCodeViewer } from "./code-view.js?v=3";
 
 const BASE = document.documentElement.dataset.subroute === "1" ? "../" : "./";
 let lang = localStorage.getItem("gdpl-lang") || ((navigator.language || "en").toLowerCase().startsWith("pl") ? "pl" : "en");
@@ -11,7 +11,7 @@ if (lang !== "pl" && lang !== "en") lang = "en";
 
 let currentEdition = document.documentElement.dataset.entry || "swos";
 let standingsSide = "all"; // "all" | "p1" | "p2" | "clean"
-let spoilerFree = false;
+let spoilerFree = true;
 
 let swosSummary = null;
 let swosBots = null;
@@ -270,19 +270,7 @@ async function renderSwosEdition() {
     ? `<a class="yt-slot live" href="${ed.youtubeUrl}" target="_blank" rel="noopener">${tr.ytWatch}</a>`
     : `<span class="yt-slot">${tr.ytSoon}</span>`;
 
-  const byogCommands = `# 1. Instant test via pure-Python simulator (no game purchase needed):
-git clone ${REPO_URL}.git
-cd game-bot-benchmark/benchmarks/swos
-python3 sim/run_match.py bots/gpt6_pro.py bots/gemini.py 0x1234 /tmp/sim_test
-
-# 2. Real OpenSWOS engine (Linux x86_64 + your own GOG copy of SWOS 96/97):
-UPSTREAM=git engine/build_engine.sh
-# Place your licensed SWOS 96/97 assets in benchmarks/swos/data/
-python3 engine/check_data.py --smoke
-engine/run_match.sh bots/gpt6_pro.py bots/gemini.py 0xC0DE /tmp/real_match
-
-# 3. Multi-seed round-robin league:
-python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/claude_opus_5_5.py --seeds 0x1234,0x5A5A,0xC0DE --jobs 4`;
+  const agentPrompt = tr.byogPrompt;
 
   $("appRoot").innerHTML = `
     <section id="overview" class="panel-card accent-top">
@@ -308,9 +296,9 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
           </div>
           <div class="hero-actions">
             <button type="button" id="spoilerToggle" class="btn-pix" aria-pressed="${spoilerFree ? "true" : "false"}">${spoilerFree ? tr.spoilerHide : tr.spoilerShow}</button>
-            <a class="btn-link btn-accent" href="#brain-lab">${tr.navLab} ↓</a>
+            <a class="btn-link btn-accent" href="#brain-lab">${tr.btnLabShort}</a>
             <a class="btn-link" href="#methodology">${tr.btnRun}</a>
-            <a class="btn-link" href="${REPO_URL}" target="_blank" rel="noopener">${tr.btnGithub} ↗</a>
+            <a class="btn-link" href="${REPO_URL}" target="_blank" rel="noopener">${tr.btnGithub}</a>
           </div>
         </div>
 
@@ -344,7 +332,19 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
       </div>
     </section>
 
-    <section id="standings" class="panel-card" ${spoilerFree ? "hidden" : ""}>
+    <section id="standings" class="panel-card">
+      <div id="standingsGate" ${spoilerFree ? "" : "hidden"}>
+        <p class="kicker">${tr.spoilerGateKicker}</p>
+        <h2 style="margin:0 0 8px;font:700 clamp(21px,2.4vw,29px)/1.1 var(--sans);color:var(--paper)">${tr.spoilerGateTitle}</h2>
+        <p class="sec-sub" style="margin:0 0 16px">${tr.spoilerGateDesc}</p>
+        <div class="guess-btns" id="gateGuessBtns">
+          <button type="button" data-guess="claude_opus_5_5">Claude Opus 5.5 (136L)</button>
+          <button type="button" data-guess="gpt6_pro">GPT-6.3 Astra (601L)</button>
+          <button type="button" data-guess="gemini">Gemini 4 Neon (965L)</button>
+          <button type="button" class="btn-primary" data-guess="reveal">${tr.guessReveal}</button>
+        </div>
+      </div>
+      <div id="standingsContent" ${spoilerFree ? "hidden" : ""}>
       <div class="sec-head">
         <div>
           <p class="kicker">${tr.secStandingsKicker}</p>
@@ -380,6 +380,7 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
         <p class="kicker">${tr.clubTitle}</p>
         <div class="grid-2" id="clubGrid"></div>
         <p class="ci-note" style="color:var(--cream)">${tr.clubNote}</p>
+      </div>
       </div>
     </section>
 
@@ -471,9 +472,15 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
         <div class="step-card"><span class="step-num">04</span><h3>${tr.m4t}</h3><p>${tr.m4b}</p></div>
       </div>
       <div class="byog-callout">${tr.byogWarn}</div>
-      <div class="cmd-box"><pre id="byogPre">${byogCommands}</pre></div>
+      <div class="prompt-box">
+        <div class="prompt-head">
+          <span>${tr.byogPromptTitle}</span>
+          <button type="button" class="btn-sm btn-primary btn-pix" id="copyByog">${tr.byogCopy}</button>
+        </div>
+        <pre id="byogPre">${agentPrompt}</pre>
+      </div>
       <div class="dl-row">
-        <button type="button" class="btn-sm btn-primary btn-pix" id="copyByog">${tr.byogCopy}</button>
+        <a class="btn-link btn-sm btn-accent btn-pix" href="${REPO_URL}/blob/main/benchmarks/swos/README.md" target="_blank" rel="noopener">${tr.byogManual}</a>
         <a class="btn-link btn-sm btn-pix" href="${BASE}data/swos/csv/mecze.csv" download>↓ mecze.csv (1,800)</a>
         <a class="btn-link btn-sm btn-pix" href="${BASE}data/swos/csv/gole.csv" download>↓ gole.csv (6,116)</a>
         <a class="btn-link btn-sm btn-pix" href="${BASE}data/swos/csv/sterowanie.csv" download>↓ sterowanie.csv</a>
@@ -528,7 +535,8 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
     const trNow = T[lang];
     $("spoilerToggle").setAttribute("aria-pressed", String(spoilerFree));
     $("spoilerToggle").textContent = spoilerFree ? trNow.spoilerHide : trNow.spoilerShow;
-    $("standings").hidden = spoilerFree;
+    $("standingsGate").hidden = !spoilerFree;
+    $("standingsContent").hidden = spoilerFree;
     $("guessBar").hidden = !spoilerFree;
     raceWidget.setSpoilerFree(spoilerFree);
   };
@@ -540,7 +548,7 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
     if (spoilerFree) raceWidget.reset();
   });
 
-  $("guessBtns").addEventListener("click", (ev) => {
+  const handleGuessClick = (ev) => {
     const b = ev.target.closest("[data-guess]");
     if (!b) return;
     const g = b.dataset.guess;
@@ -551,7 +559,9 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
       $("guessResult").hidden = false;
       $("guessResult").textContent = g === "gpt6_pro" ? T[lang].guessRight : T[lang].guessWrong;
     }
-  });
+  };
+  $("guessBtns").addEventListener("click", handleGuessClick);
+  $("gateGuessBtns").addEventListener("click", handleGuessClick);
 
   codeViewer = createCodeViewer({
     titleEl: $("codeTitle"),
@@ -632,7 +642,7 @@ python3 engine/league.py /tmp/my_league bots/gpt6_pro.py bots/gemini.py bots/cla
 
   $("copyByog").addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(byogCommands);
+      await navigator.clipboard.writeText(agentPrompt);
       const orig = $("copyByog").textContent;
       $("copyByog").textContent = T[lang].codeCopied;
       setTimeout(() => { $("copyByog").textContent = orig; }, 1400);
@@ -664,7 +674,7 @@ function renderRematchEdition() {
           <p class="hero-lede">${tr.rematchBody}</p>
           <div class="hero-actions">
             <button type="button" class="btn-primary" id="goSwos">${tr.backToSwos}</button>
-            <a class="btn-link" href="${REPO_URL}" target="_blank" rel="noopener">${tr.btnGithub} ↗</a>
+            <a class="btn-link" href="${REPO_URL}" target="_blank" rel="noopener">${tr.btnGithub}</a>
           </div>
         </div>
         <div class="sub-card">

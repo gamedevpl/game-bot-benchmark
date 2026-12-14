@@ -96,7 +96,8 @@ game-bot-benchmark/
 │   ├── swos/                   # Deep-link subroute for Edition #01
 │   ├── swos-rematch/           # Edition #02 upcoming preview
 │   ├── roadmap/                # Multi-game series roadmap
-│   ├── src/                    # ES modules: app, catalog, race, pitch-lab, code-view, matches, site-menu
+│   ├── src/                    # ES modules: app, catalog, race, pitch-lab, code-view, site-menu
+│   ├── media/swos/             # Lightweight looping real-SWOS gameplay MP4 clips
 │   └── data/swos/              # Compact web JSON + downloadable CSV/JSON datasets
 └── benchmarks/
     └── swos/

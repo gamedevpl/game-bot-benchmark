@@ -1,0 +1,95 @@
+OpenSWOS  |  Dane ligi trzech botów
+====================================
+
+Rozpakuj ZIP i otwórz raport.html w przeglądarce. Raport działa offline.
+Do własnej analizy zacznij od mecze.csv. Pliki CSV mają nagłówki, kodowanie
+UTF-8 z BOM i separator średnikowy. Wczytaj pole Mecz jako tekst, aby
+zachować cztery cyfry identyfikatora, np. 0001. Tym polem połączysz tabele.
+
+Zakres
+------
+1800 meczów, 6116 goli, 300 różnych ziaren losowych. Na każdym ziarnie
+rozegrano po dwa mecze każdej pary z zamianą stron. Daje to 600 meczów
+na parę i 1200 na bota. Test kontrolny i wcześniejszy pokaz są poza próbą.
+Wyniki opisują dostarczone programy w tej konfiguracji gry. Nazwy modeli
+są podpisami przypisanymi programom przez organizatora ligi.
+
+Boty i identyfikatory źródłowe
+  Claude Opus 5.5    claude_opus_5_5
+  GPT-6.3 Astra      gpt6_pro
+  Gemini 4 Neon      gemini
+
+Co jest w plikach
+-----------------
+mecze.csv       1800 wierszy. P1 i P2 to strony sterowania. Zestaw łączy
+                sześć gier na tym samym ziarnie. Klub i suma umiejętności
+                dotyczą składu gry. Pola Gole zawierają wynik końcowy.
+                Klatki to licznik match_frames silnika. SHA-256 dotyczy
+                oryginalnego zapisu JSONL danej gry.
+gole.csv        6116 zmian wyniku. Numer gola liczymy od 1 w obrębie meczu.
+                Podano stronę, bota, rywala, minutę, numer klatki i wynik
+                po golu. Klatka wskazuje aktualizację licznika bramek.
+minuty.csv      163 800 wierszy, po 91 na mecz. Wynik z końca każdej
+                minuty zegara gry od 0 do 90. Wartość 1 w ostatniej
+                kolumnie wyróżnia wynik przeniesiony po wcześniejszym
+                osiągnięciu limitu. Te minuty nie zostały rozegrane.
+wykres.csv      Dane z filmu. W każdej minucie liczymy mecze, w których
+                dany bot prowadził. Wyrównanie może obniżyć licznik.
+                Trzy liczby i remisy sumują się do 1800. Ostatni wiersz
+                zawiera wygrane oraz remisy całej ligi. Czas doliczony
+                wchodzi do 45. i 90. minuty zgodnie z zegarem gry.
+                W filmie zielone koło oznacza GPT, żółty trójkąt Gemini,
+                a różowy kwadrat Claude.
+wygrane_narastajaco.csv
+                Wygrane i remisy po kolejnych meczach ligi od 0 do 1800,
+                według numeru spotkania. To inna oś czasu niż w filmie.
+tabela.csv      Wyniki trzech botów, punkty ligowe 3 za zwycięstwo,
+                1 za remis, 0 za porażkę. Podium w filmie liczy wygrane.
+pojedynki.csv   Sześć wierszy z perspektywy pierwszego bota. Każda para
+                występuje dwa razy. Nie sumuj obu perspektyw.
+sterowanie.csv  3600 wierszy, po dwa na mecz. Naciśnięcie zaczyna się
+                po przejściu przycisku z 0 do 1. Trzy przedziały długości
+                obejmują tylko naciśnięcia rozpoczęte w trakcie gry
+                (gspl = 100). Długość obejmuje cały czas przytrzymania.
+                Zmiana kierunku oznacza różnicę względem poprzedniej
+                klatki przy gspl = 100, również przejście do lub ze stanu
+                neutralnego. Z samych naciśnięć nie da się jednoznacznie
+                wywnioskować liczby podań i strzałów.
+
+Limity i sposób punktowania
+---------------------------
+W 1786 meczach padł końcowy gwizdek. W 11 silnik zakończył oczekiwanie
+na gwizdek po 90. minucie, w 3 osiągnął limit klatek w 45. minucie.
+Te 14 meczów zachowuje ostatni wynik zgodnie z zasadami testu. Trzy puste
+wyniki do przerwy oznaczają brak zakończonej pierwszej połowy.
+Plan porównań jest w plan.md. W raporcie wskaźnik Wynik przyznaje 1 za
+zwycięstwo i 0,5 za remis. Analiza par uwzględnia po dwie gry na ziarno.
+
+Dane źródłowe i kontrola
+------------------------
+entries.jsonl zawiera po jednym wyniku na mecz. details.jsonl zawiera
+również wynik do przerwy, typ zakończenia i listę goli w formie
+[numer klatki, minuta, strona 1 lub 2]. Pole id odpowiada kolumnie Mecz.
+statistics.json zawiera wyniki i przedziały ufności. supplement.json
+zawiera m.in. podział na kluby i analizę po wyłączeniu całych zestawów
+z limitem. Wskaźniki rate i win to ułamki. SHA256SUMS umożliwia kontrolę
+rozpakowanych plików poleceniem sha256sum -c SHA256SUMS.
+
+Wersja pełna zawiera dodatkowo katalog klatki
+--------------------------------------------
+1800 oryginalnych plików JSONL, łącznie 26 242 379 wpisów. Przykładowo
+klatki/0001.jsonl odpowiada meczowi 0001. Każdy wiersz to jeden obiekt.
+  f        numer klatki od zera, 50 klatek na sekundę symulacji
+  min      minuta na zegarze gry
+  gs       stan główny gry
+  gspl     stan rozgrywki, 100 oznacza piłkę w grze
+  score    [gole P1, gole P2]
+  p1, p2   [kierunek, przycisk] dla danej strony, przycisk 0 lub 1
+  ball     [x, y, wysokość] piłki w pikselach w układzie gry
+
+Kierunek -1 oznacza neutralny drążek. Wartości od 0 do 7 biegną co 45°
+od góry zgodnie z ruchem wskazówek zegara. Środek boiska leży w (336, 449).
+Oś y biegnie w dół. Do map położenia piłki filtruj gspl = 100, bo podczas
+przerw współrzędne mogą wypaść poza boisko. Zapis nie obejmuje współrzędnych
+wszystkich zawodników. W meczach z końcowym gwizdkiem jest dodatkowy wpis
+końcowy względem licznika match_frames. W meczach z limitem liczby są równe.

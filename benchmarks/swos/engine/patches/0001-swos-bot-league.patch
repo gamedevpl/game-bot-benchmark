@@ -1,0 +1,1164 @@
+diff --git a/src/audio_sdl.c b/src/audio_sdl.c
+index 0eed118..8f9d076 100644
+--- a/src/audio_sdl.c
++++ b/src/audio_sdl.c
+@@ -137,6 +137,10 @@ static SDL_Thread  *s_pump_thread;
+ static volatile int s_pump_run;
+ static int audio_pump_thread(void *unused);
+ 
++/* capture.c: SWOS_CAPTURE_WAV -- the mix is made once per presented frame by
++ * AudioSDL_CaptureTick (48 kHz, no music), never by the pump or the queue. */
++static int s_cap_mode;
++
+ int AudioSDL_Init(int mono)
+ {
+     s_audio_mono = mono ? 1 : 0;
+@@ -155,6 +159,10 @@ int AudioSDL_Init(int mono)
+     SDL_AudioSpec want;
+     SDL_zero(want);
+     want.freq     = AUDIO_SAMPLE_RATE;
++    if (SDL_getenv("SWOS_CAPTURE_WAV") && SDL_getenv("SWOS_CAPTURE_WAV")[0]) {
++        s_cap_mode = 1;
++        want.freq = 48000;
++    }
+     want.format   = AUDIO_S16SYS;  /* 16-bit out: the RJP1 mix is 8-bit, but the
+                                     * master-volume / fade scaling is applied in the
+                                     * 8->16 conversion so it's lossless (no 8-bit
+@@ -251,9 +259,27 @@ void AudioSDL_Shutdown(void)
+  * If both threads arrive simultaneously, the loser sees the queue
+  * already topped up and bails out — guaranteeing the song state
+  * advances at most once per "queue underflow event", not twice. */
++static int s_tick_capture;
++static void tick_impl(void);
+ void AudioSDL_Tick(void)
+ {
+-    if (!s_audio_dev) return;
++    if (!s_audio_dev || s_cap_mode) return;
++    tick_impl();
++}
++
++/* One 20 ms tick of the game's sound, music left out; returns the stereo frames in *out. */
++int AudioSDL_CaptureTick(const int16_t **out)
++{
++    if (!s_audio_dev || !s_cap_mode) return 0;
++    s_tick_capture = 1;
++    tick_impl();
++    s_tick_capture = 0;
++    *out = s_out_buf;
++    return (s_audio_spec.freq ? s_audio_spec.freq : AUDIO_SAMPLE_RATE) / 50;
++}
++
++static void tick_impl(void)
++{
+ 
+     const int freq = s_audio_spec.freq ? s_audio_spec.freq : AUDIO_SAMPLE_RATE;
+     const int samples_per_tick = (freq * 2) / 50;        /* int8 mix samples (stereo) per 50 Hz tick */
+@@ -269,7 +295,7 @@ void AudioSDL_Tick(void)
+      * topped it up, we're done. This is what prevents two threads from
+      * both calling RJP1_HandleTick for the same tick (which would
+      * double-step the song state). */
+-    Uint32 queued_bytes = SDL_GetQueuedAudioSize(s_audio_dev);
++    Uint32 queued_bytes = s_tick_capture ? 0 : SDL_GetQueuedAudioSize(s_audio_dev);
+     if (queued_bytes >= target_bytes) {
+         SDL_UnlockMutex(s_mtx);
+         return;
+@@ -282,7 +308,10 @@ void AudioSDL_Tick(void)
+             stop_song_locked();
+     }
+ 
+-    if (s_player_active) {
++    if (s_player_active && s_tick_capture) {
++        RJP1_HandleTick(&s_player);                     /* capture: no music in the mix */
++        SDL_memset(s_mix_buf, 0, (size_t)samples_per_tick);
++    } else if (s_player_active) {
+         SDL_memset(s_mix_buf, 0, (size_t)samples_per_tick);
+         RJP1_HandleTick(&s_player);
+         if (s_loop_song && RJP1_IsFinished(&s_player)) {
+@@ -386,10 +415,10 @@ void AudioSDL_Tick(void)
+     }
+ 
+     /* The PC menu music, under the same master volume: the menus fade it in and out. */
+-    if (DosMusic_Playing())
++    if (DosMusic_Playing() && !s_tick_capture)
+         DosMusic_Render(s_out_buf, samples_per_tick / 2, freq, PC_MUSIC_GAIN * s_master_volume / 64);
+     /* A streamed track (the PC CD's title song), under the master volume too. */
+-    if (MusicStream_Playing())
++    if (MusicStream_Playing() && !s_tick_capture)
+         MusicStream_Render(s_out_buf, samples_per_tick / 2, freq, 256 * s_master_volume / 64);
+ 
+     /* Mix the one-shot WAV overlay (coin-insert jingle etc.) on top at full level,
+@@ -405,6 +434,7 @@ void AudioSDL_Tick(void)
+ 
+     /* Enqueue inside the lock so a concurrent caller's queue re-check sees the
+      * new size. SDL_QueueAudio is internally locked; nesting s_mtx is safe. */
++    if (s_tick_capture) { SDL_UnlockMutex(s_mtx); return; }
+     SDL_QueueAudio(s_audio_dev, s_out_buf, out_bytes);
+ 
+ #ifndef SWOS_WASM_BUILD
+diff --git a/src/bot_bridge.c b/src/bot_bridge.c
+new file mode 100644
+index 0000000..9e4d163
+--- /dev/null
++++ b/src/bot_bridge.c
+@@ -0,0 +1,281 @@
++/*
++ * bot_bridge.c -- SWOS Bot League (local patch, not upstream).
++ *
++ * Two external bot processes drive both human teams of a seeded friendly, frame by frame.
++ *   SWOS_BOT1="<shell cmd>"   bot for player 1 (the team with playerNumber/playerCoachNumber 1)
++ *   SWOS_BOT2="<shell cmd>"   bot for player 2. Either may be empty -> that player gets no input.
++ *   SWOS_BOT_EVERY=N          ask the bots every N match frames (default 1); input held between.
++ *   SWOS_BOT_TIMEOUT_MS=T     a reply slower than T ms (default 2000) forfeits that bot: it is
++ *                             killed and its player gets neutral input for the rest of the match.
++ *   SWOS_BOT_RESULT=<file>    final JSON (score, frames, per-bot timing) written at the end.
++ *   SWOS_BOT_TRACE=<file>     JSONL: frame, both inputs (for re-rendering / input traces).
++ *   SWOS_BOT_END_TAIL=N       frames after the final whistle before exit (default 100).
++ * Protocol (one line each way, per decision frame): the bridge writes one JSON object (the match
++ * state, see README) to the bot's stdin; the bot answers "<dir> <fire>\n", dir -1..7 (0 = up,
++ * clockwise; -1 = none) in SCREEN coordinates, fire 0/1 = button held this frame.
++ * Synchronous: the game waits for both answers, so a seeded run is reproducible exactly.
++ */
++#ifdef SWOS_SDL_BUILD
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <poll.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <time.h>
++#include <sys/wait.h>
++#include "match_step.h"
++
++extern Sprite _ballSprite;
++extern TeamGeneralInfo _topTeamData, _bottomTeamData;
++extern uint16_t _gameState, _gameStatePl;
++extern uint16_t _halfNumber[], _teamPlayingUp[];
++extern uint16_t _statsTeam1Goals, _statsTeam2Goals;
++extern uint8_t  _gameTime[];
++extern void Capture_Finish(void);
++
++static const uint8_t kDir[8] = {
++    MATCH_UP, MATCH_UP | MATCH_RIGHT, MATCH_RIGHT, MATCH_DOWN | MATCH_RIGHT,
++    MATCH_DOWN, MATCH_DOWN | MATCH_LEFT, MATCH_LEFT, MATCH_UP | MATCH_LEFT };
++
++typedef struct {
++    const char *cmd;
++    pid_t pid;
++    FILE *to, *from;
++    int dead;              /* forfeited / exited */
++    int dir, fire;
++    double ms_total, ms_max;
++    long calls;
++    int stalls;            /* restarts the bridge had to take for this bot */
++    char why[96];
++} Bot;
++
++static int   s_init, s_on, s_every = 1, s_timeout = 2000, s_endTail = 100, s_stall = 250, s_maxFrames = 40000, s_overtime = 3000, s_capped;
++static long  s_lastMinuteFrom = -1;
++static int   s_waitFrames;
++static Bot   s_bot[2];
++static FILE *s_trace;
++static char  s_buf[16384];
++static long  s_frames;
++static struct timespec s_t0;
++
++static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
++
++static void spawn(Bot *b)
++{
++    int in[2], out[2];
++    if (pipe(in) || pipe(out)) { b->dead = 1; snprintf(b->why, sizeof b->why, "pipe failed"); return; }
++    b->pid = fork();
++    if (b->pid == 0) {
++        dup2(in[0], 0); dup2(out[1], 1);
++        close(in[0]); close(in[1]); close(out[0]); close(out[1]);
++        execl("/bin/sh", "sh", "-c", b->cmd, (char *)NULL);
++        _exit(127);
++    }
++    close(in[0]); close(out[1]);
++    /* Move our ends to high fd numbers, close-on-exec: the game (or a library) closes fds it
++     * believes it owns, and a low recycled number can be one of our pipes. */
++    { int a = fcntl(in[1], F_DUPFD_CLOEXEC, 500), c = fcntl(out[0], F_DUPFD_CLOEXEC, 500);
++      close(in[1]); close(out[0]); in[1] = a; out[0] = c; }
++    b->to = fdopen(in[1], "w");
++    b->from = fdopen(out[0], "r");
++    b->dir = -1;
++    signal(SIGPIPE, SIG_IGN);
++}
++
++static void forfeit(Bot *b, const char *why)
++{
++    if (b->dead) return;
++    b->dead = 1; b->dir = -1; b->fire = 0;
++    snprintf(b->why, sizeof b->why, "%s", why);
++    if (b->pid > 0) { kill(b->pid, SIGKILL); waitpid(b->pid, NULL, 0); }
++    printf("[bot] bot %d forfeits: %s\n", (int)(b - s_bot) + 1, why); fflush(stdout);
++}
++
++static void init(void)
++{
++    const char *p;
++    s_init = 1;
++    for (int i = 0; i < 2; i++) {
++        p = getenv(i ? "SWOS_BOT2" : "SWOS_BOT1");
++        s_bot[i].dir = -1;
++        if (p && *p) { s_bot[i].cmd = p; s_on = 1; }
++        else s_bot[i].dead = 1;
++    }
++    if (!s_on) return;
++    if ((p = getenv("SWOS_BOT_EVERY")) && *p) s_every = atoi(p) > 0 ? atoi(p) : 1;
++    if ((p = getenv("SWOS_BOT_TIMEOUT_MS")) && *p) s_timeout = atoi(p);
++    if ((p = getenv("SWOS_BOT_END_TAIL")) && *p) s_endTail = atoi(p);
++    if ((p = getenv("SWOS_BOT_TRACE")) && *p) s_trace = fopen(p, "w");
++    if ((p = getenv("SWOS_BOT_STALL")) && *p) s_stall = atoi(p);
++    if ((p = getenv("SWOS_BOT_MAX_FRAMES")) && *p) s_maxFrames = atoi(p);
++    if ((p = getenv("SWOS_BOT_OVERTIME")) && *p) s_overtime = atoi(p);
++    for (int i = 0; i < 2; i++) if (s_bot[i].cmd) spawn(&s_bot[i]);
++    clock_gettime(CLOCK_MONOTONIC, &s_t0);
++    printf("[bot] league bridge on: bot1=%s bot2=%s every=%d\n",
++           s_bot[0].cmd ? s_bot[0].cmd : "-", s_bot[1].cmd ? s_bot[1].cmd : "-", s_every);
++    fflush(stdout);
++}
++
++/* the TeamGeneralInfo of human player n (1/2), or NULL */
++static TeamGeneralInfo *team_of(int n)
++{
++    TeamGeneralInfo *t[2] = { &_topTeamData, &_bottomTeamData };
++    for (int i = 0; i < 2; i++) if (t[i]->playerNumber == n || t[i]->playerCoachNumber == n) return t[i];
++    return NULL;
++}
++
++static int goals_of(const TeamGeneralInfo *t) { return t->teamNumber == 1 ? _statsTeam1Goals : _statsTeam2Goals; }
++
++static int put_team(char *o, int cap, const char *name, const TeamGeneralInfo *t)
++{
++    int n = snprintf(o, cap, "\"%s\":{\"team_number\":%d,\"attacking_up\":%s,\"goals\":%d,\"has_ball\":%s,"
++                     "\"controlled\":", name, t->teamNumber, t == &_bottomTeamData ? "true" : "false",
++                     goals_of(t), t->playerHasBall ? "true" : "false");
++    int ci = -1;
++    for (int i = 0; i < 11 && t->spritesTable; i++) if (t->spritesTable[i] == t->controlledPlayer) ci = i;
++    if (ci < 0 && t->controlledPlayer) ci = -2;   /* controlled sprite not among the 11 (debug) */
++    n += snprintf(o + n, cap - n, "%d,\"players\":[", ci);
++    for (int i = 0; i < 11 && t->spritesTable; i++) {
++        const Sprite *s = t->spritesTable[i];
++        if (!s) { n += snprintf(o + n, cap - n, "%snull", i ? "," : ""); continue; }
++        n += snprintf(o + n, cap - n, "%s[%d,%d,%.3f,%.3f,%d,%d,%d]", i ? "," : "",
++                      s->x.s.i, s->y.s.i, s->deltaX.raw / 65536.0, s->deltaY.raw / 65536.0,
++                      s->direction, s->playerState, s->sentAway);
++    }
++    n += snprintf(o + n, cap - n, "]}");
++    return n;
++}
++
++static void ask(Bot *b, int me)
++{
++    TeamGeneralInfo *own = team_of(me), *opp;
++    if (b->dead) return;
++    if (!own) { b->dir = -1; b->fire = 0; return; }
++    opp = own == &_topTeamData ? &_bottomTeamData : &_topTeamData;
++    int n = snprintf(s_buf, sizeof s_buf,
++        "{\"frame\":%ld,\"player\":%d,\"game_state\":%d,\"game_state_pl\":%d,\"half\":%d,\"minute\":%d,"
++        "\"ball\":{\"x\":%d,\"y\":%d,\"z\":%d,\"dx\":%.3f,\"dy\":%.3f,\"dz\":%.3f},",
++        s_frames, me, _gameState, _gameStatePl, _halfNumber[0],
++        _gameTime[1] * 100 + _gameTime[2] * 10 + _gameTime[3],
++        _ballSprite.x.s.i, _ballSprite.y.s.i, _ballSprite.z.s.i,
++        _ballSprite.deltaX.raw / 65536.0, _ballSprite.deltaY.raw / 65536.0, _ballSprite.deltaZ.raw / 65536.0);
++    n += put_team(s_buf + n, sizeof s_buf - n, "own", own);
++    s_buf[n++] = ',';
++    n += put_team(s_buf + n, sizeof s_buf - n, "opp", opp);
++    n += snprintf(s_buf + n, sizeof s_buf - n, "}\n");
++    double t0 = now_ms();
++    for (int off = 0; off < n; ) {
++        ssize_t k = write(fileno(b->to), s_buf + off, n - off);
++        if (k < 0 && errno == EINTR) continue;
++        if (k <= 0) { forfeit(b, "write failed (bot exited?)"); return; }
++        off += (int)k;
++    }
++    /* raw read() with our own line buffer: stdio's fgets gives up on EINTR, and the game's
++     * timer/audio threads make interrupted reads common. */
++    char line[128];
++    int len = 0, fd = fileno(b->from);
++    for (;;) {
++        int left = s_timeout - (int)(now_ms() - t0);
++        if (left <= 0) { forfeit(b, "reply timeout"); return; }
++        struct pollfd pf = { fd, POLLIN, 0 };
++        int r = poll(&pf, 1, left);
++        if (r < 0 && errno == EINTR) continue;
++        if (r <= 0) { forfeit(b, "reply timeout"); return; }
++        ssize_t k = read(fd, line + len, 1);          /* byte at a time: never read past the line */
++        if (k < 0 && errno == EINTR) continue;
++        if (k <= 0) { forfeit(b, "bot closed stdout"); return; }
++        if (line[len] == '\n' || len == (int)sizeof line - 2) { line[len + 1] = 0; break; }
++        len++;
++    }
++    double dt = now_ms() - t0;
++    b->ms_total += dt; if (dt > b->ms_max) b->ms_max = dt; b->calls++;
++    int d = -1, f = 0;
++    if (sscanf(line, "%d %d", &d, &f) < 1) { forfeit(b, "unparsable reply"); return; }
++    b->dir = (d >= 0 && d <= 7) ? d : -1;
++    b->fire = f != 0;
++}
++
++static void finish_match(void)
++{
++    const char *p = getenv("SWOS_BOT_RESULT");
++    double wall = now_ms() - (s_t0.tv_sec * 1e3 + s_t0.tv_nsec / 1e6);
++    TeamGeneralInfo *t1 = team_of(1), *t2 = team_of(2);
++    int g1 = t1 ? goals_of(t1) : -1, g2 = t2 ? goals_of(t2) : -1;
++    char out[2048];
++    snprintf(out, sizeof out,
++        "{\"score\":[%d,%d],\"capped\":%s,\"match_frames\":%ld,\"sim_seconds\":%.1f,\"wall_seconds\":%.2f,"
++        "\"bots\":[{\"cmd\":\"%s\",\"calls\":%ld,\"ms_total\":%.1f,\"ms_max\":%.2f,\"stalls\":%d,\"forfeit\":\"%s\"},"
++        "{\"cmd\":\"%s\",\"calls\":%ld,\"ms_total\":%.1f,\"ms_max\":%.2f,\"stalls\":%d,\"forfeit\":\"%s\"}]}\n",
++        g1, g2, s_capped ? "true" : "false", s_frames, s_frames / 50.0, wall / 1e3,
++        s_bot[0].cmd ? s_bot[0].cmd : "", s_bot[0].calls, s_bot[0].ms_total, s_bot[0].ms_max, s_bot[0].stalls, s_bot[0].why,
++        s_bot[1].cmd ? s_bot[1].cmd : "", s_bot[1].calls, s_bot[1].ms_total, s_bot[1].ms_max, s_bot[1].stalls, s_bot[1].why);
++    printf("[bot] result %s", out); fflush(stdout);
++    if (p && *p) { FILE *f = fopen(p, "w"); if (f) { fputs(out, f); fclose(f); } }
++    if (s_trace) fclose(s_trace);
++    for (int i = 0; i < 2; i++) if (!s_bot[i].dead && s_bot[i].pid > 0) { fclose(s_bot[i].to); kill(s_bot[i].pid, SIGTERM); waitpid(s_bot[i].pid, NULL, 0); }
++    Capture_Finish();   /* closes capture files, _exit(0) */
++}
++
++/* Called from Capture_FrameStart (after the clock/seed setup). Returns 1 if bots own the input. */
++int Bot_FrameStart(int32_t frame)
++{
++    if (!s_init) init();
++    if (!s_on) return 0;
++    s_frames = frame;
++    if (frame % s_every == 0)
++        for (int i = 0; i < 2; i++) ask(&s_bot[i], i + 1);
++    MatchPlayerInput in[MATCH_PLAYERS];
++    memset(in, 0, sizeof in);
++    for (int i = 0; i < 2; i++)
++        in[i].controls = (uint8_t)((s_bot[i].dir >= 0 ? kDir[s_bot[i].dir] : 0) | (s_bot[i].fire ? MATCH_FIRE : 0));
++    /* Stall watchdog: a restart (kick-off, throw-in, ...) waiting on a player for more than
++     * SWOS_BOT_STALL frames is taken by the bridge -- fire for the player whose controlled man
++     * is nearest the ball -- and charged to that bot. Deterministic (pure function of state). */
++    if (_gameStatePl == ST_WAITING_ON_PLAYER || _gameState == ST_KEEPER_HOLDS_BALL) {
++        if (++s_waitFrames > s_stall) {
++            int best = -1, bd = 1 << 30;
++            for (int i = 0; i < 2; i++) {
++                TeamGeneralInfo *t = team_of(i + 1);
++                if (!t || !t->controlledPlayer) continue;
++                int dx = t->controlledPlayer->x.s.i - _ballSprite.x.s.i, dy = t->controlledPlayer->y.s.i - _ballSprite.y.s.i;
++                if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = i; }
++            }
++            if (best >= 0) {
++                in[best].controls = MATCH_FIRE;
++                if (s_waitFrames == s_stall + 1) { s_bot[best].stalls++; printf("[bot] stall: restart taken for bot %d at frame %d\n", best + 1, frame); fflush(stdout); }
++                if (s_waitFrames > s_stall + 3) s_waitFrames = 0;    /* press 3 frames, release */
++            }
++        }
++    } else s_waitFrames = 0;
++    /* Caps (deterministic). SWOS's referee holds the final whistle while the last team to touch
++     * the ball is in its attacking half (game_state.c, last_minute_in_progress); two bots that
++     * freeze on the ball can hold it forever. SWOS_BOT_OVERTIME frames after the 90th minute
++     * (default 3000 = 60 s) the match ends on the current score; SWOS_BOT_MAX_FRAMES is a hard stop. */
++    {
++        int minute = _gameTime[1] * 100 + _gameTime[2] * 10 + _gameTime[3];
++        if (s_lastMinuteFrom < 0 && _halfNumber[0] == 2 && minute >= 90) s_lastMinuteFrom = frame;
++        if ((s_lastMinuteFrom >= 0 && frame - s_lastMinuteFrom > s_overtime) || frame >= s_maxFrames) {
++            s_capped = 1; printf("[bot] cap reached at frame %d, match ends on the current score\n", frame); fflush(stdout); finish_match();
++        }
++    }
++    MatchStep_ApplyInput(in, -1);
++    if (s_trace) {
++        TeamGeneralInfo *t1 = team_of(1), *t2 = team_of(2);
++        fprintf(s_trace, "{\"f\":%d,\"gs\":%d,\"gspl\":%d,\"min\":%d,\"score\":[%d,%d],\"p1\":[%d,%d],\"p2\":[%d,%d],\"ball\":[%d,%d,%d]}\n",
++                frame, _gameState, _gameStatePl, _gameTime[1] * 100 + _gameTime[2] * 10 + _gameTime[3],
++                t1 ? goals_of(t1) : -1, t2 ? goals_of(t2) : -1,
++                s_bot[0].dir, (in[0].controls & MATCH_FIRE) != 0,
++                s_bot[1].dir, (in[1].controls & MATCH_FIRE) != 0,
++                _ballSprite.x.s.i, _ballSprite.y.s.i, _ballSprite.z.s.i);
++    }
++    static int tail = -1;
++    if (_gameState == ST_GAME_ENDED || _gameState == ST_RESULT_AFTER_THE_GAME || _gameState == ST_PLAYERS_GOING_TO_SHOWER) {
++        if (tail < 0) { tail = s_endTail; printf("[bot] final whistle at frame %d (gs %d)\n", frame, _gameState); fflush(stdout); }
++        if (tail-- == 0) finish_match();
++    }
++    return 1;
++}
++#endif
+diff --git a/src/capture.c b/src/capture.c
+new file mode 100644
+index 0000000..02711c7
+--- /dev/null
++++ b/src/capture.c
+@@ -0,0 +1,570 @@
++#include <math.h>
++#include <ctype.h>
++/*
++ * capture.c -- footage capture director (local patch, not upstream).
++ *
++ * Batch, headless (SDL_VIDEODRIVER=dummy SWOS_HARNESS_TURBO=1 SDL_AUDIODRIVER=dummy):
++ *   SWOS_CAPTURE_PATH="A/B/#7/#7*3/@50/..."  menu path from the main menu. A token is a label
++ *        (first visible entry with that text, or prefix), "#N" an entry by index, "*K" fires it K
++ *        times, "@N" waits N menu frames. Each fire is preceded by SWOS_CAPTURE_STEP_DELAY menu
++ *        frames with the entry highlighted (default 2; use ~40 for readable menu footage).
++ *   SWOS_CAPTURE_SEED=0xNNNN  RNG pinned + timer thread quiesced at the main menu, and again
++ *        (with the game clock owned, tick == frame) at match frame 0.
++ *   SWOS_CAPTURE_RAW=<file>   raw BGRA frames (native _screen_width x _screen_height)
++ *   SWOS_CAPTURE_LOG=<file>   JSONL, one line per written frame
++ *   SWOS_CAPTURE_MENUS=1      also write menu frames (from the start of the path)
++ *   SWOS_CAPTURE_FROM=N / SWOS_CAPTURE_TO=N   write only match frames [FROM, TO); exit(0) at TO.
++ *        With SWOS_CAPTURE_MENUS, the window counts all written-eligible frames instead.
++ *   SWOS_INPUT_SCRIPT=<file>  "<frame> <dir 0-7|-> <fire 0|1>" per match frame, held until the next
++ *        line; drives player 1 (a team set to PLAYER-COACH).
++ *   SWOS_CAPTURE_DUMP_MENU=1  print every new screen's entries to stdout.
++ */
++#ifdef SWOS_SDL_BUILD
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <unistd.h>
++#include "match_step.h"
++#include "menu_system.h"
++#include <SDL.h>
++#include <execinfo.h>
++#include <signal.h>
++static void bt_handler(int sig){ void *b[64]; int n=backtrace(b,64); backtrace_symbols_fd(b,n,2); }
++
++extern Sprite _ballSprite;
++extern TeamGeneralInfo _topTeamData, _bottomTeamData;
++extern int _screen_width, _screen_height;
++extern uint8_t _seed, _randXorIndex, _randXorKey, _seed2, _randXorIndex2, _randXorKey2;
++extern int8_t  _kRandomTable[];
++extern uint8_t _currentMenu[];
++extern volatile uint16_t _shortFire;
++extern volatile uint16_t _currentTick, _currentGameTick;
++extern uint16_t _lastGameTick;
++extern uint16_t _gameStatePl, _gameState, _replayState;
++extern void Platform_QuiesceTimerThread(void);
++
++static FILE    *s_raw, *s_log, *s_wav;
++extern int AudioSDL_CaptureTick(const int16_t **out);
++static int      s_init;
++static int32_t  s_frame = -1;       /* match frame being played */
++static int      s_pending;          /* a match frame awaits its present */
++static int32_t  s_written, s_eligible;
++static int32_t  s_from, s_to = -1;
++static int      s_menus;
++static int      s_curDir = -1, s_curFire, s_effDir = -1;
++static struct { int32_t f; int dir, fire, wait; } *s_script;   /* wait: 0, 'W' or 'R' */
++static int32_t  s_sclock;           /* script clock: match frames, held while a wait blocks */
++static int      s_scriptLen, s_scriptPos;
++static int32_t  s_switchAt = -1;
++static const Sprite *s_slider;   /* player 1's controlled player when a script fire began */
++static void     load_script(const char *p);
++static int      s_ownClock;
++static int      s_seeded;
++static uint16_t s_seed;
++
++/* menu path */
++static char     s_pathBuf[2048];
++static char    *s_tok[256];
++static int      s_tokN, s_tokK, s_tokRepeat, s_wait, s_delay = 2, s_started, s_inMenus;
++static int      s_lastLoggedMatch = -1;
++
++static const uint8_t kDirBits[8] = {
++    MATCH_UP, MATCH_UP | MATCH_RIGHT, MATCH_RIGHT, MATCH_DOWN | MATCH_RIGHT,
++    MATCH_DOWN, MATCH_DOWN | MATCH_LEFT, MATCH_LEFT, MATCH_UP | MATCH_LEFT };
++
++int Bot_FrameStart(int32_t frame);   /* bot_bridge.c */
++int Capture_OwnsClock(void) { return s_ownClock; }
++
++static void pin(void)
++{
++    _seed = (uint8_t)s_seed;
++    _randXorIndex = (uint8_t)(s_seed >> 8);
++    _randXorKey = (uint8_t)_kRandomTable[_randXorIndex];
++    _seed2 = (uint8_t)(s_seed >> 4);
++    _randXorIndex2 = (uint8_t)(s_seed >> 12);
++    _randXorKey2 = (uint8_t)_kRandomTable[_randXorIndex2];
++}
++
++static void init(void)
++{
++    const char *p;
++    s_init = 1;
++    signal(SIGUSR1, bt_handler);
++    if ((p = getenv("SWOS_CAPTURE_RAW")) && *p) s_raw = fopen(p, "wb");
++    if ((p = getenv("SWOS_CAPTURE_LOG")) && *p) s_log = fopen(p, "w");
++    if ((p = getenv("SWOS_CAPTURE_WAV")) && *p) s_wav = fopen(p, "wb");   /* raw s16le stereo 48 kHz */
++    if ((p = getenv("SWOS_CAPTURE_FROM")) && *p) s_from = atoi(p);
++    if ((p = getenv("SWOS_CAPTURE_TO")) && *p) s_to = atoi(p);
++    if ((p = getenv("SWOS_CAPTURE_MENUS")) && *p) s_menus = atoi(p);
++    if ((p = getenv("SWOS_CAPTURE_STEP_DELAY")) && *p) s_delay = atoi(p);
++    if ((p = getenv("SWOS_CAPTURE_SEED")) && *p) { s_seeded = 1; s_seed = (uint16_t)strtoul(p, NULL, 0); }
++    if ((p = getenv("SWOS_CAPTURE_PATH")) && *p) {
++        char *q = s_pathBuf;
++        snprintf(s_pathBuf, sizeof s_pathBuf, "%s", p);
++        while (*q && s_tokN < 256) {
++            s_tok[s_tokN++] = q;
++            while (*q && *q != '/') q++;
++            if (*q) *q++ = 0;
++        }
++    }
++    if ((p = getenv("SWOS_INPUT_SCRIPT")) && *p) load_script(p);
++    if ((p = getenv("SWOS_INPUT_SCRIPT2_AT")) && *p) s_switchAt = atoi(p);
++    fflush(stdout);
++}
++
++/* SWOS_INPUT_SCRIPT2 + SWOS_INPUT_SCRIPT2_AT=N: at match frame N the first script is dropped and
++ * the second one starts (its clock from 0) -- a branch point: every take shares the state up to N. */
++static void load_script(const char *p)
++{
++    {
++        FILE *f = fopen(p, "r");
++        char line[128], d[16];
++        int cap = 0;
++        while (f && fgets(line, sizeof line, f)) {
++            int32_t fr; int fire = 0;
++            if (line[0] == '#' || sscanf(line, "%d %15s %d", &fr, d, &fire) < 2) continue;
++            if (s_scriptLen == cap) { cap = cap ? cap * 2 : 64; s_script = realloc(s_script, cap * sizeof *s_script); }
++            s_script[s_scriptLen].f = fr;
++            s_script[s_scriptLen].dir = (d[0] >= '0' && d[0] <= '7') ? d[0] - '0' : -1;
++            s_script[s_scriptLen].wait = (d[0] == 'W' || d[0] == 'R' || d[0] == 'N' || d[0] == 'H' || d[0] == 'B' || d[0] == 'F') ? d[0] : 0;
++            if (d[0] == 'C') s_script[s_scriptLen].dir = 8;          /* chase: stick toward the ball */
++            s_script[s_scriptLen].fire = fire != 0;
++            s_scriptLen++;
++        }
++        if (f) fclose(f);
++        printf("[capture] input script %s: %d lines\n", p, s_scriptLen);
++    }
++}
++
++int Capture_Active(void)
++{
++    if (!s_init) init();
++    return s_raw != NULL || s_log != NULL;
++}
++
++void Capture_Finish(void);
++static void finish(void) { Capture_Finish(); }
++void Capture_Finish(void)
++{
++    if (s_raw) fclose(s_raw);
++    if (s_log) fclose(s_log);
++    if (s_wav) fclose(s_wav);
++    printf("[capture] done: %d frames written (%dx%d), last match frame %d\n",
++           s_written, _screen_width, _screen_height, s_frame);
++    fflush(stdout);
++    _exit(0);
++}
++
++/* ---------------- menus ---------------- */
++static int s_keyUpIn;
++static SDL_Keycode s_keyUpSym = SDLK_RETURN;
++static void push_key(SDL_Keycode key, int down)
++{
++    SDL_Event ev;
++    memset(&ev, 0, sizeof ev);
++    ev.type = down ? SDL_KEYDOWN : SDL_KEYUP;
++    ev.key.state = down ? SDL_PRESSED : SDL_RELEASED;
++    ev.key.keysym.sym = key;
++    ev.key.keysym.scancode = SDL_GetScancodeFromKey(key);
++    SDL_PushEvent(&ev);
++}
++static int entry_labelled(const char *label)
++{
++    const Menu *menu = (const Menu *)_currentMenu;
++    size_t n = strlen(label);
++    int prefix = -1;
++    for (uint16_t i = 0; i < menu->numEntries; i++) {
++        const MenuEntry *e = CalcMenuEntryAddress(i);
++        const char *t;
++        if (e->isInvisible || e->isDisabled || e->content != ENTRY_STRING || !e->fg || !e->onSelect)
++            continue;
++        t = (const char *)e->fg;
++        if (strcasecmp(t, label) == 0) return i;
++        if (prefix < 0 && strncasecmp(t, label, n) == 0) prefix = i;
++    }
++    return prefix;
++}
++
++static void dump_menu(void)
++{
++    static MenuVoidFn last;
++    const Menu *menu = (const Menu *)_currentMenu;
++    if (menu->onInit == last) return;
++    last = menu->onInit;
++    printf("[capture-menu] screen %p, %u entries\n", (void *)(uintptr_t)menu->onInit, menu->numEntries);
++    for (uint16_t i = 0; i < menu->numEntries; i++) {
++        const MenuEntry *e = CalcMenuEntryAddress(i);
++        if (e->isInvisible) continue;
++        printf("[capture-menu]   #%u %s%s %s\n", i, e->onSelect ? "sel" : "   ", e->isDisabled ? " dis" : "",
++               (e->content == ENTRY_STRING && e->fg) ? (const char *)e->fg : "");
++    }
++    fflush(stdout);
++}
++
++/* Each menu pass (menu_system.c, after the autopilot's). */
++void Capture_MenuTick(void)
++{
++    const Menu *menu = (const Menu *)_currentMenu;
++    if (!s_init) init();
++    /* Back in the menus after a match was captured (match over, SWOS_CAPTURE_TO beyond
++     * its end): close the files instead of waiting in the post-match screens. */
++    if (s_frame >= 0 && !s_menus && !getenv("SWOS_CAPTURE_KEEP_GOING")) {
++        printf("[capture] match left at frame %d\n", s_frame);
++        finish();
++    }
++    s_inMenus = 1;
++    if (!s_started) {
++        if (!Menu_IsMainMenu()) return;
++        s_started = 1;
++        if (s_seeded) {
++            if (getenv("SWOS_CAPTURE_QUIESCE")) Platform_QuiesceTimerThread();
++            pin();
++        }
++        printf("[capture] main menu: path of %d tokens\n", s_tokN);
++        fflush(stdout);
++    }
++    /* Seeded: hold every generator AND the match-init seeds still on each menu pass.
++     * InitCareerVariables takes _randomSeed/_newRandomSeedCopy from the wall-clock tick
++     * when the front end starts, and ApplyTeamTactics rolls every player's skills from
++     * them (see netplay_setup.c), so without this two runs of the same path kick off
++     * with slightly different players. Re-pinning each pass also makes any RNG the menus
++     * consume (RANDOM pitch, ...) independent of how long a screen was up. */
++    if (s_seeded) {
++        extern uint16_t _randomSeed; extern uint8_t _newRandomSeedCopy, _viewRandomPhase;
++        pin();
++        _randomSeed = (uint16_t)(s_seed ^ 0x5A5A);
++        _newRandomSeedCopy = (uint8_t)(s_seed >> 3);
++        _viewRandomPhase = (uint8_t)(s_seed & 0x0F);
++    }
++    if (getenv("SWOS_CAPTURE_DUMP_MENU")) dump_menu();
++    /* SWOS_CAPTURE_CLEAN_MENU: the main menu as the 96/97 game had it -- OpenSWOS's own
++     * CREDITS and MODES buttons hidden (and the build stamp, menu_system.c). */
++    if (getenv("SWOS_CAPTURE_CLEAN_MENU") && Menu_IsMainMenu()) {
++        extern void DrawMenu(void);
++        const Menu *mm = (const Menu *)_currentMenu;
++        int hid = 0;
++        for (uint16_t i = 0; i < mm->numEntries; i++) {
++            MenuEntry *e = (MenuEntry *)CalcMenuEntryAddress(i);
++            if (e->content == ENTRY_STRING && e->fg &&
++                (!strcasecmp((const char *)e->fg, "CREDITS") || !strcasecmp((const char *)e->fg, "MODES")))
++                if (!e->isInvisible) { e->isInvisible = 1; hid++; }
++        }
++        if (hid) { printf("[capture] clean menu: %d entries hidden\n", hid); fflush(stdout); DrawMenu(); }   /* repaint without them */
++    }
++    if (s_keyUpIn > 0) return;
++    if (s_tokK >= s_tokN) {
++        static int after;
++        const char *x = getenv("SWOS_CAPTURE_EXIT_AFTER_PATH");
++        if (x && ++after >= atoi(x)) finish();
++        return;
++    }
++    const char *t = s_tok[s_tokK];
++    if (t[0] == '@') {
++        if (++s_wait >= atoi(t + 1)) { s_wait = 0; s_tokK++; }
++        return;
++    }
++    if (!strcmp(t, "!P2PLAY")) {
++        /* Second PLAY MATCH screen of a two-human friendly only takes player 2's fire
++         * (play_match_menu.c PlayMatchSelected). Press it for him (bot league). */
++        extern uint8_t _pl1Fire, _pl2Fire; extern void PlayMatchSelected(void);
++        if (++s_wait < s_delay) return;
++        s_wait = 0;
++        _pl1Fire = 0; _pl2Fire = 1; PlayMatchSelected(); _pl2Fire = 0;
++        printf("[capture] menu: player 2 fire on PLAY MATCH\n"); fflush(stdout);
++        s_tokK++;
++        return;
++    }
++    if (t[0] == '!') {
++        /* !KEY:N -- hold a key for N presents (UP DOWN LEFT RIGHT RET ESC SPACE, or one
++         * character), e.g. !RIGHT:12 walks the tactics-editor ball one way. */
++        char k[32]; int n = 3;
++        snprintf(k, sizeof k, "%s", t + 1);
++        char *c = strchr(k, ':'); if (c) { n = atoi(c + 1); *c = 0; }
++        const char *kn = k[0] == '^' ? k + 1 : k;
++        SDL_Keycode sym = !strcasecmp(kn, "UP") ? SDLK_UP : !strcasecmp(kn, "DOWN") ? SDLK_DOWN :
++                          !strcasecmp(kn, "LEFT") ? SDLK_LEFT : !strcasecmp(kn, "RIGHT") ? SDLK_RIGHT :
++                          !strcasecmp(kn, "RET") ? SDLK_RETURN : !strcasecmp(kn, "ESC") ? SDLK_ESCAPE :
++                          !strcasecmp(kn, "SPACE") ? SDLK_SPACE : (SDL_Keycode)tolower((unsigned char)kn[0]);
++        /* !KEY:0 = press and keep holding (no auto release; lets another key be pressed
++         * meanwhile, e.g. fire held while the stick moves); !^KEY releases it. */
++        if (k[0] == '^') { push_key(sym, 0); printf("[capture] key up: %s\n", k + 1); fflush(stdout); s_tokK++; return; }
++        push_key(sym, 1);
++        if (n > 0) { s_keyUpSym = sym; s_keyUpIn = n; }
++        printf("[capture] key: %s for %d\n", k, n); fflush(stdout);
++        s_tokK++;
++        return;
++    }
++    char lab[128];
++    int times = 1;
++    snprintf(lab, sizeof lab, "%s", t);
++    char *star = strrchr(lab, '*');
++    if (star) { times = atoi(star + 1); *star = 0; }
++    /* ?LABEL: optional -- clicked if it shows up within 60 ticks, else skipped
++     * (screens that only sometimes appear, e.g. a chairman's memo). */
++    int optional = lab[0] == '?';
++    if (optional) memmove(lab, lab + 1, strlen(lab));
++    int i = lab[0] == '#' ? atoi(lab + 1) : entry_labelled(lab);
++    if (i < 0 || i >= menu->numEntries) {
++        if (optional && ++s_wait > 60) {
++            printf("[capture] optional '%s' absent, skipped\n", lab); fflush(stdout);
++            s_wait = 0; s_tokK++; return;
++        }
++        if (!optional && ++s_wait > 400) {
++            printf("[capture] '%s' not on this screen\n", t);
++            s_wait = 0;
++            dump_menu();
++            fflush(stdout);
++            finish();
++        }
++        return;
++    }
++    if (s_wait == 0) SetCurrentEntry((uint16_t)i);
++    if (++s_wait < s_delay) return;
++    s_wait = 0;
++    SetCurrentEntry((uint16_t)i);
++    if (getenv("SWOS_CAPTURE_SHORTFIRE")) _shortFire = 1;
++    else { push_key(SDLK_RETURN, 1); s_keyUpSym = SDLK_RETURN; s_keyUpIn = 3; }
++    printf("[capture] menu: %s (%d/%d)\n", lab, s_tokRepeat + 1, times);
++    fflush(stdout);
++    if (++s_tokRepeat >= times) { s_tokRepeat = 0; s_tokK++; }
++}
++
++/* runFrame, before anything reads input. */
++static const Sprite *human_ctrl(void)
++{
++    const TeamGeneralInfo *t[2] = { &_topTeamData, &_bottomTeamData };
++    for (int i = 0; i < 2; i++)
++        if (t[i]->playerNumber == 1 || t[i]->playerCoachNumber == 1) return t[i]->controlledPlayer;
++    return NULL;
++}
++/* 'N': controlled player within 20 px of the ball (ball low); 'H': within 14 px with the
++ * ball in the air at head height (z 6..24). */
++static int human_near_ball(int high)
++{
++    const Sprite *c = human_ctrl();
++    if (!c) return 0;
++    int dx = c->x.s.i - _ballSprite.x.s.i, dy = c->y.s.i - _ballSprite.y.s.i, z = _ballSprite.z.s.i;
++    int r = high ? 14 : 20;
++    if (dx < -r || dx > r || dy < -r || dy > r) return 0;
++    return high ? (z >= 6 && z <= 24) : z < 6;
++}
++static int chase_dir(void)
++{
++    const Sprite *c = human_ctrl();
++    if (!c) return -1;
++    int dx = _ballSprite.x.s.i - c->x.s.i, dy = _ballSprite.y.s.i - c->y.s.i;
++    if (dx == 0 && dy == 0) return -1;
++    /* 8 sectors, 0 = up, clockwise */
++    double a = atan2((double)dx, (double)-dy);      /* 0 = up, +pi/2 = right */
++    int sct = (int)floor(a / (M_PI / 4.0) + 0.5);
++    return (sct % 8 + 8) % 8;
++}
++
++/* 'B': ball at player 1's controlled player (within 8 px, any height up to 24 -- kick-off, keeper's
++ * hands, a loose ball he reached) and no opponent's controlled player within 12 px of it.
++ * 'F': the ball is more than 24 px from him. (Passive-defender scripts: clear it, then wait.) */
++static int human_ball_free(void)
++{
++    const TeamGeneralInfo *t[2] = { &_topTeamData, &_bottomTeamData };
++    for (int i = 0; i < 2; i++) {
++        const Sprite *c = t[i]->controlledPlayer, *o = t[i ^ 1]->controlledPlayer;
++        if (!(t[i]->playerNumber == 1 || t[i]->playerCoachNumber == 1) || !c) continue;
++        int dx = c->x.s.i - _ballSprite.x.s.i, dy = c->y.s.i - _ballSprite.y.s.i;
++        if (dx < -8 || dx > 8 || dy < -8 || dy > 8 || _ballSprite.z.s.i > 24) return 0;
++        if (o) { int ox = o->x.s.i - _ballSprite.x.s.i, oy = o->y.s.i - _ballSprite.y.s.i;
++                 if (ox >= -12 && ox <= 12 && oy >= -12 && oy <= 12) return 0; }
++        return 1;
++    }
++    return 0;
++}
++static int human_ball_far(void)
++{
++    const Sprite *c = human_ctrl();
++    if (!c) return 1;
++    int dx = c->x.s.i - _ballSprite.x.s.i, dy = c->y.s.i - _ballSprite.y.s.i;
++    return dx * dx + dy * dy > 24 * 24;
++}
++
++static int human_has_ball(void)
++{
++    const TeamGeneralInfo *t[2] = { &_topTeamData, &_bottomTeamData };
++    for (int i = 0; i < 2; i++) {
++        const Sprite *c = t[i]->controlledPlayer;
++        if ((t[i]->playerNumber == 1 || t[i]->playerCoachNumber == 1) && c) {
++            int dx = c->x.s.i - _ballSprite.x.s.i, dy = c->y.s.i - _ballSprite.y.s.i;
++            return t[i]->playerHasBall && dx >= -6 && dx <= 6 && dy >= -6 && dy <= 6 &&
++                   _ballSprite.z.s.i < 6;
++        }
++    }
++    return 0;
++}
++
++void Capture_FrameStart(void)
++{
++    if (!s_init) init();
++    s_inMenus = 0;
++    s_frame++;
++    s_pending = 1;
++    if (s_frame == 0 && s_seeded) {
++        pin();
++        _currentTick = 0;            /* as the replay rig's applyFirstFrameSetup: tick == frame, */
++        _currentGameTick = 0;        /* and _lastGameTick one behind so frame 0's delta is 1 */
++        _lastGameTick = 0xFFFF;
++        { extern void MatchStep_Reset(void); MatchStep_Reset(); }   /* no held button from the menus */
++        s_ownClock = 1;
++        printf("[capture] RNG pinned to 0x%04X at match frame 0\n", s_seed);
++        fflush(stdout);
++    }
++    if (getenv("SWOS_CAPTURE_DEBUG_REPLAY")) {
++        extern uint16_t _instantReplayFlag, _autoReplays, _goalCameraMode;
++        static int last = -1;
++        extern uint16_t _statsTeam1Goals, _statsTeam2Goals;
++        int v = _replayState << 8 | _instantReplayFlag << 4 | (_goalCameraMode != 0) | (_statsTeam1Goals + _statsTeam2Goals) << 12;
++        if (v != last) { printf("[capture-dbg] f%d replay=%d flag=%d goalcam=%d auto=%d gs=%d goals=%d\n", s_frame, _replayState,
++                                _instantReplayFlag, _goalCameraMode, _autoReplays, _gameState, _statsTeam1Goals + _statsTeam2Goals); last = v; }
++    }
++    if (s_ownClock && s_frame > 0)
++        MatchStep_AdvanceClock();
++    if (s_switchAt >= 0 && s_frame == s_switchAt) {
++        s_scriptLen = s_scriptPos = 0; s_sclock = 0;
++        load_script(getenv("SWOS_INPUT_SCRIPT2"));
++        printf("[capture] script switched at match frame %d\n", s_frame); fflush(stdout);
++    }
++    if (Bot_FrameStart(s_frame)) return;
++    if (s_scriptLen) {
++        /* Script lines run on the script clock. A 'W' line holds that clock (and the
++         * current stick/fire) until player 1's controlled player has the ball at his
++         * feet; an 'R' line until he no longer has it. Both are pure functions of the
++         * game state, so a seeded run still reproduces exactly. */
++        int blocked = 0;
++        while (s_scriptPos < s_scriptLen && s_script[s_scriptPos].f <= s_sclock) {
++            if (s_script[s_scriptPos].wait) {
++                int w = s_script[s_scriptPos].wait, ok;
++                if (w == 'W') ok = human_has_ball();
++                else if (w == 'R') ok = !human_has_ball();
++                else if (w == 'B') ok = human_ball_free();
++                else if (w == 'F') ok = human_ball_far();
++                else ok = human_near_ball(w == 'H');
++                if (!ok) { blocked = 1; break; }
++                s_scriptPos++;
++                continue;
++            }
++            s_curDir = s_script[s_scriptPos].dir;
++            s_curFire = s_script[s_scriptPos].fire;
++            s_scriptPos++;
++        }
++        if (!blocked) s_sclock++;
++        MatchPlayerInput in[MATCH_PLAYERS];
++        memset(in, 0, sizeof in);
++        int dir = s_curDir == 8 ? chase_dir() : s_curDir;
++        { static int lastFire; if (s_curFire && !lastFire) s_slider = human_ctrl(); lastFire = s_curFire; }
++        s_effDir = dir;
++        in[0].controls = (uint8_t)((dir >= 0 ? kDirBits[dir] : 0) | (s_curFire ? MATCH_FIRE : 0));
++        MatchStep_ApplyInput(in, -1);
++    }
++}
++
++static void logTeam(const char *name, const TeamGeneralInfo *t)
++{
++    const Sprite *s = t->controlledPlayer;
++    int human = t->playerNumber != 0 || t->playerCoachNumber != 0;
++    fprintf(s_log, ",\"%s\":{\"human\":%s,\"stick\":", name, human ? "true" : "false");
++    if (t->direction >= 0 && t->direction <= 7) fprintf(s_log, "%d", t->direction); else fprintf(s_log, "null");
++    fprintf(s_log, ",\"fire\":%s,\"has_ball\":%s,\"ctrl\":", t->firePressed ? "true" : "false",
++            t->playerHasBall ? "true" : "false");
++    if (s) fprintf(s_log, "{\"x\":%d,\"y\":%d,\"dir\":%d,\"state\":%d}}", s->x.s.i, s->y.s.i, s->direction, s->playerState);
++    else   fprintf(s_log, "null}");
++}
++
++/* The present of a frame (platform_sdl.c frame_captures), fb = BGRA in memory. */
++void Capture_Present(const uint32_t *fb)
++{
++    int menuFrame = 0;
++    const int16_t *pcm = NULL;
++    int pcmFrames;
++    if (!s_init) init();
++    if (s_keyUpIn > 0 && --s_keyUpIn == 0) push_key(s_keyUpSym, 0);
++    pcmFrames = AudioSDL_CaptureTick(&pcm);     /* one tick of sound per present, always */
++    int replayFrame = 0;
++    if (s_pending) s_pending = 0;
++    else if (s_menus && s_started && s_inMenus) {
++        /* SWOS_CAPTURE_GATE=1: only the career autopilot's record windows (career_autopilot.c) */
++        extern int32_t CareerAutopilot_RecordGate(void);
++        static int gate = -1;
++        if (gate < 0) gate = getenv("SWOS_CAPTURE_GATE") != NULL;
++        if (gate && !CareerAutopilot_RecordGate()) return;
++        menuFrame = 1;
++    }
++    /* SWOS_CAPTURE_REPLAYS: also keep the presents of the instant goal replay
++     * (PlayInstantReplayLoop runs outside the match frame step, so it has no FrameStart). */
++    else if (!s_menus && s_frame >= 0 && _replayState != 0 && getenv("SWOS_CAPTURE_REPLAYS")) replayFrame = 1;
++    else return;
++    int32_t idx = menuFrame || s_menus ? s_eligible++ : s_frame;
++    if (idx < s_from) return;
++    if (s_to >= 0 && idx >= s_to) finish();
++    if (s_raw) fwrite(fb, 4, (size_t)_screen_width * _screen_height, s_raw);
++    if (s_wav) {
++        static int16_t zero[2 * 2000];
++        if (pcmFrames > 0) fwrite(pcm, 4, (size_t)pcmFrames, s_wav);
++        else fwrite(zero, 4, 960, s_wav);
++    }
++    if (s_log) {
++        fprintf(s_log, "{\"video_frame\":%d,\"t\":%.2f,\"match_frame\":", s_written, s_written / 50.0);
++        if (menuFrame) {
++            extern int32_t CareerAutopilot_GateNo(void); extern const char *CareerAutopilot_ScreenTag(void);
++            extern int32_t CareerAutopilot_RecordGate(void);
++            if (CareerAutopilot_RecordGate())
++                fprintf(s_log, "null,\"menu\":true,\"window\":%d,\"screen\":\"%s\",\"career_tick\":%u}\n",
++                        (int)CareerAutopilot_GateNo(), CareerAutopilot_ScreenTag(), (unsigned)_currentTick);
++            else fprintf(s_log, "null,\"menu\":true}\n");
++        }
++        else {
++            const TeamGeneralInfo *h = _topTeamData.playerNumber || _topTeamData.playerCoachNumber ? &_topTeamData :
++                                       _bottomTeamData.playerNumber || _bottomTeamData.playerCoachNumber ? &_bottomTeamData : NULL;
++            fprintf(s_log, "%d,%s\"game_state\":%d,\"gs\":%d,\"script_stick\":", s_frame,
++                    replayFrame ? "\"replay\":true," : "", _gameStatePl, _gameState);
++            if (s_scriptLen && s_effDir >= 0) fprintf(s_log, "%d", s_effDir); else fprintf(s_log, "null");
++            fprintf(s_log, ",\"script_fire\":%s,\"human_team\":\"%s\",\"ball\":{\"x\":%d,\"y\":%d,\"z\":%d}",
++                    (s_scriptLen && s_curFire) ? "true" : "false",
++                    h == &_topTeamData ? "top" : h ? "bottom" : "none",
++                    _ballSprite.x.s.i, _ballSprite.y.s.i, _ballSprite.z.s.i);
++            if (s_slider) fprintf(s_log, ",\"fire_player\":{\"x\":%d,\"y\":%d,\"dir\":%d,\"state\":%d}",
++                                  s_slider->x.s.i, s_slider->y.s.i, s_slider->direction, s_slider->playerState);
++            logTeam("top", &_topTeamData);
++            logTeam("bottom", &_bottomTeamData);
++            fprintf(s_log, "}\n");
++        }
++        if ((s_written & 511) == 0) fflush(s_log);
++    }
++    /* Match over (ST_GAME_ENDED / result screen): stop after SWOS_CAPTURE_END_TAIL frames
++     * (default 600) unless SWOS_CAPTURE_KEEP_GOING -- the post-match path can spin in a
++     * wait loop that never reaches the menus when capture owns the clock. */
++    if (!menuFrame && !s_menus && !getenv("SWOS_CAPTURE_KEEP_GOING") &&
++        (_gameState == 30 || _gameState == 26 || _gameState == 22 || _gameState == 24)) {
++        static int endTail = -1;
++        if (endTail < 0) { const char *e = getenv("SWOS_CAPTURE_END_TAIL"); endTail = e ? atoi(e) : 600; }
++        if (endTail-- == 0) { printf("[capture] match ended, stop at frame %d\n", s_frame); fflush(stdout); finish(); }
++    }
++    s_written++;
++}
++#endif
++
++/* SWOS_CAPTURE_PAN="f0,f1,x0,y0,x1,y1": between match frames f0 and f1 the camera's top-left
++ * is driven linearly (smoothstep eased) from (x0,y0) to (x1,y1) instead of following the ball;
++ * outside the window MoveCamera runs as usual. For calm pans over the pitch (E08). */
++int Capture_CameraOverride(void)
++{
++    static int parsed = 0, f0, f1, x0, y0, x1, y1;
++    extern FixedPoint _cameraX, _cameraY;
++    if (!parsed) {
++        const char *e = getenv("SWOS_CAPTURE_PAN");
++        parsed = e && sscanf(e, "%d,%d,%d,%d,%d,%d", &f0, &f1, &x0, &y0, &x1, &y1) == 6 ? 1 : -1;
++    }
++    if (parsed < 0 || s_frame < f0 || s_frame > f1 || f1 <= f0) return 0;
++    double t = (double)(s_frame - f0) / (f1 - f0);
++    t = t * t * (3 - 2 * t);
++    _cameraX.raw = (int32_t)((x0 + (x1 - x0) * t) * 65536.0);
++    _cameraY.raw = (int32_t)((y0 + (y1 - y0) * t) * 65536.0);
++    return 1;
++}
+diff --git a/src/career_autopilot.c b/src/career_autopilot.c
+index 5bb94cf..09516f5 100644
+--- a/src/career_autopilot.c
++++ b/src/career_autopilot.c
+@@ -70,6 +70,21 @@ static int32_t     s_started;
+ static int32_t     s_hubs;          /* season-end hubs reached (and saves written) */
+ static int32_t     s_hubSeason = -1;
+ static int32_t     s_jobs;          /* job offers taken after a sacking */
++static int32_t     s_gate, s_gateEnd, s_gateNo;   /* capture record window (SWOS_GOLDEN_DWELL) */
++int32_t CareerAutopilot_RecordGate(void) { return s_gate; }
++/* for the capture log: record window number and a tag for the screen shown */
++int32_t CareerAutopilot_GateNo(void) { return s_gateNo; }
++const char *CareerAutopilot_ScreenTag(void)
++{
++    const Menu *m = (const Menu *)_currentMenu;
++    if (!m) return "";
++    if (m->onInit == CareerOverInit) return "season_end_hub";
++    if (m->onInit == JobOffersInit) return "job_offers";
++    if (m->onInit == GotJobOfferInit) return "got_job_offer";
++    if (m->onInit == DIYLeagueTournamentInit) return "league_day";
++    if (m->onInit == ContestMenuInit) return "season_hub";
++    return "other";
++}
+ static int32_t     s_infoShown;
+ static int32_t     s_viewShot;      /* (SWOS_GOLDEN_VIEW_SLOT3: screens left to shoot) */
+ static int32_t     s_winPage, s_winWait;    /* (SWOS_GOLDEN_VIEW_WINNERS: the page shown, drawn yet) */
+@@ -559,6 +574,51 @@ void CareerAutopilot_Tick(void)
+             say("[golden] screenshot %d (tick %u)\n", (int)shots, (unsigned)_currentTick);
+         }
+     }
++    /* Capture (capture.c): SWOS_GOLDEN_DWELL=<n> -- every new screen of a recording window is held
++     * n passes before it is answered (the passes do not tick the career clock), so a frame dump
++     * shows it; SWOS_GOLDEN_NO_SKIP=1 -- the season-end result screens keep the game's own hold
++     * instead of the SPACE latch. The window: from a season-end hub (CareerOverInit) through
++     * the season update to the first in-season hub (ContestMenuInit) of the next season. */
++    {
++        static int32_t dwell = -1, held, windowSeen;
++        static MenuVoidFn lastScreen;
++        static const void *lastSel;
++        static int32_t keyDwell = -1, gateTicks[64], nGateTicks;
++        if (dwell < 0) { const char *e = getenv("SWOS_GOLDEN_DWELL"); dwell = e ? atoi(e) : 0;
++            e = getenv("SWOS_GOLDEN_KEY_DWELL"); keyDwell = e ? atoi(e) : dwell * 3;
++            /* SWOS_GOLDEN_GATE_TICKS=t1,t2,..: also open a window on the match-day screen up at
++             * that career tick (from a first run's trace: the last league day of a season) */
++            e = getenv("SWOS_GOLDEN_GATE_TICKS");
++            while (e && *e && nGateTicks < 64) { gateTicks[nGateTicks++] = atoi(e); e = strchr(e, ','); if (e) e++; } }
++        if (!s_gate && menu->onInit == DIYLeagueTournamentInit && menu->onInit != lastScreen)
++            for (int32_t k = 0; k < nGateTicks; k++)
++                if (gateTicks[k] == (int32_t)_currentTick) { s_gate = 2; s_gateNo++; windowSeen = 1;
++                    say("[golden] record window %d opens: league day (tick %u)\n", (int)s_gateNo, (unsigned)_currentTick); }
++        if (menu->onInit == CareerOverInit && !s_gate) { s_gate = 1; s_gateNo++; windowSeen = 0;
++            say("[golden] record window %d opens (season %u)\n", (int)s_gateNo, (unsigned)_currentSeasonShowing); }
++        if (s_gate == 1 && menu->onInit == ContestMenuInit && windowSeen) s_gateEnd = 1;
++        if (s_gate == 2 && menu->onInit != DIYLeagueTournamentInit) {   /* the league day was shown: close */
++            s_gate = 0; say("[golden] record window %d closes (league day)\n", (int)s_gateNo); }
++        if (s_gate && menu->onInit != CareerOverInit && menu->onInit != ContestMenuInit) windowSeen = 1;
++        if (menu->onInit != lastScreen || (const void *)menu->selectedEntry != lastSel) {
++            if (menu->onInit != lastScreen) held = 0;
++            lastScreen = menu->onInit; lastSel = menu->selectedEntry;
++        }
++        {
++            int key = s_gateEnd || s_gate == 2 || menu->onInit == CareerOverInit || menu->onInit == JobOffersInit ||
++                      menu->onInit == GotJobOfferInit;
++            if (s_gate && dwell > 0 && held < (key ? keyDwell : dwell)) {
++                if (held == 0) say("[golden] dwell screen %p tick %u key %d\n", (void *)(uintptr_t)menu->onInit, (unsigned)_currentTick, key);
++                held++; return; }
++        }
++        if (s_gateEnd) {
++            s_gate = 0; s_gateEnd = 0;
++            say("[golden] record window %d closes (season %u)\n", (int)s_gateNo, (unsigned)_currentSeasonShowing);
++            if (getenv("SWOS_GOLDEN_EXIT_AFTER_WINDOW") && s_gateNo >= atoi(getenv("SWOS_GOLDEN_EXIT_AFTER_WINDOW"))) {
++                extern void Capture_Finish(void); Capture_Finish(); exit(0);
++            }
++        }
++    }
+     _currentTick++;                     /* the clock the game's seeds read, once per pass */
+     if (s_menuMode) {
+         menu_path_step(menu);
+@@ -569,7 +629,8 @@ void CareerAutopilot_Tick(void)
+         return;
+     }
+     _careerTeam.team.teamControls = 1;  /* the career club's matches are simulated */
+-    MenuSystem_LatchSeasonSkip();
++    if (!(s_gate && getenv("SWOS_GOLDEN_NO_SKIP")))
++        MenuSystem_LatchSeasonSkip();
+ 
+     if (menu->onInit == CareerOverInit)
+         at_hub();
+diff --git a/src/game_loop.c b/src/game_loop.c
+index 32c5f8e..312936a 100644
+--- a/src/game_loop.c
++++ b/src/game_loop.c
+@@ -897,6 +897,7 @@ static GameFrameResult runFrame(void)
+      * state before anything reads input (docs/TESTS.md 5b). No-op unless the
+      * rig is running. */
+     { extern void ReplayTest_FrameStart(void); ReplayTest_FrameStart(); }
++    { extern void Capture_FrameStart(void); Capture_FrameStart(); }
+ #endif
+     r = GameLoop_Frame();
+     if (r == GAME_FRAME_MATCH_OVER || r == GAME_FRAME_QUIT)
+diff --git a/src/input_sdl.c b/src/input_sdl.c
+index dcc7a30..6f524ef 100644
+--- a/src/input_sdl.c
++++ b/src/input_sdl.c
+@@ -1526,6 +1526,8 @@ void InputSDL_PostFrame(void)
+      * loop iteration. Recomputing them from the real keyboard/pads here
+      * would overwrite the recorded stick with whatever is physically held. */
+     { extern int ReplayTest_Running(void); if (ReplayTest_Running()) return; }
++    /* ...and so does the capture rig while it owns the match clock (src/capture.c). */
++    { extern int Capture_OwnsClock(void); if (Capture_OwnsClock()) return; }
+ 
+     /* A held Start/R3 sends its key here, on the same terms as a press always has:
+      * k_padKeys pushes from HandleEvent, which a netplay match does not stop. */
+diff --git a/src/menu_system.c b/src/menu_system.c
+index 8351dc2..f93a817 100644
+--- a/src/menu_system.c
++++ b/src/menu_system.c
+@@ -1745,7 +1745,7 @@ void DrawMenu(void)
+      * STR_COLOR_MASK / STR_FLAGS_MASK / YELLOW_GREEN_BLACK_15 as enum constants
+      * while menu_system.h defines the same three names as macros, so the two
+      * headers cannot meet in one translation unit. */
+-    if (Menu_IsMainMenu())
++    if (Menu_IsMainMenu() && !getenv("SWOS_CAPTURE_CLEAN_MENU"))   /* capture.c: clean main-menu still */
+         DrawMenuText(4, 256, 7, (uint8_t *)Build_ScreenText(),
+                      (uint8_t *)_charTables[0]);   /* [0] = the small font */
+ 
+@@ -2039,6 +2039,7 @@ void MenuProc(void)
+ #ifdef SWOS_SDL_BUILD
+     { extern void MenuMouse_Frame(void); MenuMouse_Frame(); }            /* the mouse (menu_mouse.c) */
+     { extern void CareerAutopilot_Tick(void); CareerAutopilot_Tick(); }  /* --career-golden */
++    { extern void Capture_MenuTick(void); Capture_MenuTick(); }          /* capture.c */
+ #endif
+ 
+     menu = (Menu *)_currentMenu;
+diff --git a/src/move_camera.c b/src/move_camera.c
+index db341fb..a109a13 100644
+--- a/src/move_camera.c
++++ b/src/move_camera.c
+@@ -82,6 +82,10 @@ void MoveCamera(void)
+ 
+     if (_showFansCounter != 0)
+         return;
++    {   /* capture.c: SWOS_CAPTURE_PAN scripted camera pan (E08) */
++        extern int Capture_CameraOverride(void);
++        if (Capture_CameraOverride()) return;
++    }
+ 
+     /* Default: load ball sprite deltas for velocity path */
+     ballDeltaX = _ballSprite.deltaX.raw;
+diff --git a/src/platform_sdl.c b/src/platform_sdl.c
+index 3eb1f0c..cbe058d 100644
+--- a/src/platform_sdl.c
++++ b/src/platform_sdl.c
+@@ -502,7 +502,12 @@ void RunInt3HandlerThrottled(void)
+      * it runs once or twice, not unbounded. */
+     /* Throttle just under one frame interval: 18 ms @ 50 Hz, ~12 ms @ 70 Hz (DOS
+      * or a 70 Hz replay). */
+-    const Uint32 thr = s_harness_turbo ? 0u : (Uint32)(1000 / Platform_ActivePacingFps() - 2);
++    /* Capture owns the clock: run the ISR exactly once per call from the main
++     * thread (the timer worker skips it, see tick_timer_cb), so it lands at the
++     * same point of every frame regardless of wall-clock jitter. */
++    extern int Capture_OwnsClock(void);
++    const int cap = Capture_OwnsClock();
++    const Uint32 thr = (s_harness_turbo || cap) ? 0u : (Uint32)(1000 / Platform_ActivePacingFps() - 2);
+     Uint32 now = SDL_GetTicks();
+     /* Cheap pre-check before the lock — most calls will be too soon. */
+     if (now - s_last_isr_ms < thr) return;
+@@ -542,6 +547,8 @@ static Uint32 SDLCALL tick_timer_cb(Uint32 interval, void *param)
+     (void)param;
+     if (s_timer_quiesced)
+         return interval;
++    { extern int Capture_OwnsClock(void);
++      if (Capture_OwnsClock()) { pump_quit_only(); return interval; } }
+     /* The original Amiga Int3 (Level-3 VBlank) ISR did all per-frame
+      * housekeeping: bump currentGameTick / currentTick, run fade ticks,
+      * pump audio, do buffer swap if waitingInterrupt was set, etc.
+@@ -2392,11 +2399,13 @@ static void render_frame_gpu(int pump_full)
+  * fallback would race the draw. */
+ static int frame_captures_wanted(int pump_full)
+ {
+-    return s_dump_frames || (pump_full && s_screenshot_request) || s_screenshot_interval > 0;
++    extern int Capture_Active(void);
++    return s_dump_frames || (pump_full && s_screenshot_request) || s_screenshot_interval > 0 || Capture_Active();
+ }
+ 
+ static void frame_captures(uint32_t *fb, int pump_full)
+ {
++    { extern void Capture_Present(const uint32_t *); Capture_Present(fb); }
+     /* Screenshots read the packed RAM buffer directly (always the right stride now,
+      * so the old pitch-mismatch skip is gone). Only write the F12 shot from the
+      * main-thread render (pump_full); the timer-thread fallback would race the draw. */
+diff --git a/src/replay_test.c b/src/replay_test.c
+index 34026b1..1cbf7d4 100644
+--- a/src/replay_test.c
++++ b/src/replay_test.c
+@@ -1011,7 +1011,7 @@ int ReplayTest_Load(const char *path, const char *level, int maxErrors,
+ 
+ int ReplayTest_Armed(void)   { return s_armed; }
+ int ReplayTest_Running(void) { return s_running; }
+-int ReplayTest_OwnsGameTick(void) { return s_running; }
++int ReplayTest_OwnsGameTick(void) { extern int Capture_OwnsClock(void); return s_running || Capture_OwnsClock(); }
+ uint32_t ReplayTest_FrameIndex(void) { return s_frame; }
+ uint32_t ReplayTest_FrameCount(void) { return s_frameCount; }
+ 

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <rect width="16" height="16" fill="#151423"/>
+  <rect x="1" y="1" width="14" height="14" fill="#242134"/>
+  <!-- Pixel crown / trophy ears -->
+  <rect x="3" y="2" width="2" height="2" fill="#eea75e"/>
+  <rect x="7" y="1" width="2" height="3" fill="#eea75e"/>
+  <rect x="11" y="2" width="2" height="2" fill="#eea75e"/>
+  <rect x="3" y="4" width="10" height="1" fill="#ffe1a2"/>
+  <!-- Bot visor chassis -->
+  <rect x="2" y="5" width="12" height="7" fill="#151423"/>
+  <rect x="3" y="6" width="10" height="5" fill="#2f2a42"/>
+  <!-- Turquoise glowing bot eyes -->
+  <rect x="4" y="7" width="3" height="3" fill="#00e4ac"/>
+  <rect x="9" y="7" width="3" height="3" fill="#00e4ac"/>
+  <rect x="5" y="7" width="1" height="1" fill="#ffffff"/>
+  <rect x="10" y="7" width="1" height="1" fill="#ffffff"/>
+  <!-- Podium bar -->
+  <rect x="3" y="13" width="3" height="2" fill="#ff73b9"/>
+  <rect x="6" y="12" width="4" height="3" fill="#eea75e"/>
+  <rect x="10" y="13" width="3" height="2" fill="#76ddaf"/>
+</svg>

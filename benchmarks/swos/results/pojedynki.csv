@@ -1,0 +1,7 @@
+﻿Bot;Przeciwnik;Mecze;Wygrane;Remisy;Porażki;Gole zdobyte;Gole stracone;Bilans goli;Punkty 3-1-0
+Claude Opus 5.5;GPT-6.3 Astra;600;100;90;410;366;2222;-1856;390
+Claude Opus 5.5;Gemini 4 Neon;600;144;106;350;347;1263;-916;538
+GPT-6.3 Astra;Claude Opus 5.5;600;410;90;100;2222;366;1856;1320
+GPT-6.3 Astra;Gemini 4 Neon;600;373;101;126;1460;458;1002;1220
+Gemini 4 Neon;Claude Opus 5.5;600;350;106;144;1263;347;916;1156
+Gemini 4 Neon;GPT-6.3 Astra;600;126;101;373;458;1460;-1002;479

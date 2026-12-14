@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en" data-entry="roadmap" data-subroute="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Next Games Roadmap | Game Bot Benchmark</title>
+<meta name="description" content="Reproducible AI coding benchmark on real game engines. Edition #01: 3 frontier models, 60 minutes each, 1,800 seeded OpenSWOS matches — full open methodology, bot source code, interactive Bot Brain Lab, and Bring Your Own Game local runner.">
+<link rel="canonical" href="https://gamedevpl.github.io/game-bot-benchmark/roadmap/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Game Bot Benchmark — gamedev.pl">
+<meta property="og:url" content="https://gamedevpl.github.io/game-bot-benchmark/roadmap/">
+<meta property="og:title" content="Game Bot Benchmark (GBB) — AI Coding Agents on Real Game Engines">
+<meta property="og:description" content="Edition #01: Sensible World of Soccer — 3 frontier AI models, 60 minutes to code a single-file Python bot, 1,800 seeded matches, open telemetry & visual bot instrumentation.">
+<meta property="og:image" content="https://gamedevpl.github.io/game-bot-benchmark/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@plgamedev">
+<meta name="twitter:title" content="Game Bot Benchmark — 3 AI Models, 1,800 SWOS Matches">
+<meta name="twitter:description" content="Open methodology, interactive 1,800-match explorer, live Bot Brain Lab instrumentation, and Bring Your Own Game runner.">
+<meta name="twitter:image" content="https://gamedevpl.github.io/game-bot-benchmark/og.png">
+<meta name="theme-color" content="#151423">
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<link rel="stylesheet" href="../style.css?v=1">
+</head>
+<body id="top">
+<header class="gbb-header">
+  <div class="brand">
+    <button id="menuBtn" class="menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="siteMenu" aria-label="Menu">
+      <svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true">
+        <rect x="1" y="2" width="12" height="2" fill="currentColor"/>
+        <rect x="1" y="6" width="12" height="2" fill="currentColor"/>
+        <rect x="1" y="10" width="12" height="2" fill="currentColor"/>
+      </svg>
+    </button>
+    <a class="brand-mark" href="../">
+      <img class="brand-icon" src="../favicon.svg" alt="" width="28" height="28">
+      <h1>GAME BOT <em>BENCHMARK</em></h1>
+    </a>
+  </div>
+
+  <div class="gbb-ribbon" id="editionRibbon" role="navigation" aria-label="Benchmark editions"></div>
+
+  <nav>
+    <button id="catalogBtn" class="gbb-picker" type="button" aria-haspopup="dialog" aria-expanded="false">
+      <span class="gbb-dot" id="pickerDot" aria-hidden="true"></span>
+      <span class="picker-label" id="pickerName">Sensible World of Soccer</span>
+      <span class="gbb-count" id="pickerCount">1/3</span>
+      <span aria-hidden="true">▾</span>
+    </button>
+    <button id="lang" type="button" aria-label="Switch language">PL</button>
+  </nav>
+</header>
+
+<div class="subnav" id="subnav">
+  <div class="subnav-inner" id="subnavInner"></div>
+</div>
+
+<main class="shell" id="appRoot">
+  <section class="panel-card"><p class="kicker">Loading Game Bot Benchmark...</p></section>
+</main>
+
+<footer class="gbb-footer">
+  <div class="footer-inner">
+    <span><span id="footMade">Built by</span> <a href="https://www.gamedev.pl" target="_blank" rel="noopener"><b>gamedev.pl</b></a> · <span id="footSince">Game Bot Benchmark · Open methodology &amp; data</span></span>
+    <div class="footer-links">
+      <a href="https://github.com/gamedevpl/game-bot-benchmark" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://gamedevpl.github.io/fx-lab/" target="_blank" rel="noopener">FX Lab</a>
+      <a href="https://gamedevpl.github.io/gdc/" target="_blank" rel="noopener">Game Design Codex</a>
+      <a href="https://x.com/plgamedev" target="_blank" rel="noopener">X @plgamedev</a>
+    </div>
+  </div>
+</footer>
+
+<div class="catalog-backdrop" id="catalogModal" role="dialog" aria-modal="true" aria-labelledby="catalogTitle" hidden>
+  <div class="catalog-box">
+    <div class="catalog-head">
+      <div>
+        <h2 id="catalogTitle">Game Bot Benchmark · Editions</h2>
+        <p id="catalogSub"></p>
+      </div>
+      <button id="catalogClose" class="btn-pix" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="catalog-scroll">
+      <div class="catalog-grid" id="catalogGrid"></div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="../src/app.js?v=1"></script>
+</body>
+</html>

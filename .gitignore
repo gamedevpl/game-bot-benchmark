@@ -1,0 +1,10 @@
+# Never commit copyrighted game data, sound packs, or local build outputs
+benchmarks/swos/data/
+benchmarks/swos/engine/build/
+benchmarks/swos/engine/prebuilt/
+benchmarks/swos/engine/upstream/
+*.mp4
+*.wav
+__pycache__/
+*.pyc
+.DS_Store

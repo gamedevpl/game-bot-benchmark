@@ -1,10 +1,10 @@
 // Game Bot Benchmark (GBB) — Lean multi-edition SPA controller (zero-build ES modules).
 import { initSiteMenu } from "./site-menu.js?v=3";
-import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=7";
+import { EDITIONS, BOT_META, jerseySvg, REPO_URL, T } from "./catalog.js?v=8";
 import { createRaceWidget } from "./race.js?v=2";
 import { createPitchLab } from "./pitch-lab.js?v=2";
 import { createCodeViewer } from "./code-view.js?v=5";
-import { createSwosArena } from "./swos-arena.js?v=4";
+import { createSwosArena } from "./swos-arena.js?v=5";
 
 const BASE = document.documentElement.dataset.subroute === "1" ? "../" : "./";
 let lang = localStorage.getItem("gdpl-lang") || ((navigator.language || "en").toLowerCase().startsWith("pl") ? "pl" : "en");
@@ -424,7 +424,10 @@ async function renderSwosEdition() {
             <button type="button" class="touch-btn t-right" data-t="right" aria-label="Right">▶</button>
             <button type="button" class="touch-btn t-down" data-t="down" aria-label="Down">▼</button>
           </div>
-          <button type="button" class="touch-fire" data-t="fire">FIRE<small>TAP / HOLD</small></button>
+          <div class="touch-actions">
+            <button type="button" class="touch-pass" data-t="pass">PASS<small>GROUND</small></button>
+            <button type="button" class="touch-fire" data-t="fire">SHOOT<small>TAP / HOLD</small></button>
+          </div>
         </div>
 
         <div class="arena-stats" id="arenaStats"></div>

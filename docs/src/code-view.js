@@ -1,5 +1,5 @@
 // Lightweight syntax-highlighted Python code viewer for the submitted bot source files.
-import { BOT_META, REPO_URL } from "./catalog.js?v=5";
+import { BOT_META, REPO_URL } from "./catalog.js?v=8";
 
 const KW = new Set([
   "def", "return", "if", "elif", "else", "for", "in", "while", "and", "or", "not",

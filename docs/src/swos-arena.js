@@ -11,7 +11,7 @@
 
 import { createBotById, readWasmBotRawState } from "./bots-js.js?v=1";
 import { createSwosAudio, SFX } from "./swos-audio.js?v=1";
-import { createSwosRenderer, TEAM_KITS } from "./swos-renderer.js?v=2";
+import { createSwosRenderer, TEAM_KITS } from "./swos-renderer.js?v=3";
 
 const DEFAULT_SEEDS = [0x1234, 0x5A5A, 0xC0DE, 0xBEEF, 0x7777, 0x2026, 0xCAFE, 0x9999];
 
@@ -151,9 +151,18 @@ export function createSwosArena({
   let lastState = null;
 
   // Human input state (Keyboard + Touch + Gamepad)
-  const keys = { up: false, down: false, left: false, right: false, fire: false };
-  const touch = { up: false, down: false, left: false, right: false, fire: false };
+  const keys = { up: false, down: false, left: false, right: false, fire: false, pass: false };
+  const touch = { up: false, down: false, left: false, right: false, fire: false, pass: false };
   let fireHoldFrames = 0;
+  let fireTapLatch = 0;      // guarantees sub-40ms taps hit OpenSWOS's 25 Hz P1 poll
+  let passPulse = 0;         // dedicated pass: 2-frame fire=1 pulse...
+  let passRelease = 0;       // ...followed by 2-frame forced fire=0 release (never turns into shot!)
+  let fireReleaseGrace = 0;  // preserves aim dir across the 2 release frames if arrows lifted with Space
+  let lastAimDir = -1;
+  let lastHumanDir = -1;
+  let prevOutFire = 0;
+  let gpPrevFire = false;
+  let gpPrevPass = false;
   let keyboardActive = false;
 
   function setStatus(txt) {
@@ -280,6 +289,13 @@ export function createSwosArena({
     matchEnded = false;
     wait102 = 0;
     fireHoldFrames = 0;
+    fireTapLatch = 0;
+    passPulse = 0;
+    passRelease = 0;
+    fireReleaseGrace = 0;
+    lastAimDir = -1;
+    lastHumanDir = -1;
+    prevOutFire = 0;
     lastState = readFullWasmState(mod.HEAP32, statePtrIdx);
     updateStatsBar(lastState);
 
@@ -298,7 +314,18 @@ export function createSwosArena({
       showXray,
       isHumanP1: mode === "human",
       humanChargeRatio: 0,
+      humanAimDir: -1,
     });
+  }
+
+  function triggerFireTap() {
+    if (fireTapLatch === 0) fireTapLatch = 2;
+  }
+
+  function triggerInstantPass() {
+    if (passPulse === 0 && passRelease === 0) {
+      passPulse = 2;
+    }
   }
 
   function readHumanInput() {
@@ -306,9 +333,11 @@ export function createSwosArena({
     let down = keys.down || touch.down;
     let left = keys.left || touch.left;
     let right = keys.right || touch.right;
-    let fire = keys.fire || touch.fire;
+    let fireHeld = keys.fire || touch.fire;
 
-    // Optional Gamepad API support
+    // Optional Gamepad API support (A = Fire tap/hold, B/X = guaranteed Pass)
+    let gpFire = false;
+    let gpPass = false;
     if (navigator.getGamepads) {
       const pads = navigator.getGamepads();
       for (let i = 0; i < pads.length; i++) {
@@ -320,15 +349,63 @@ export function createSwosArena({
         if (ax > 0.35 || gp.buttons[15]?.pressed) right = true;
         if (ay < -0.35 || gp.buttons[12]?.pressed) up = true;
         if (ay > 0.35 || gp.buttons[13]?.pressed) down = true;
-        if (gp.buttons[0]?.pressed || gp.buttons[1]?.pressed || gp.buttons[2]?.pressed) fire = true;
+        if (gp.buttons[0]?.pressed) gpFire = true;
+        if (gp.buttons[1]?.pressed || gp.buttons[2]?.pressed) gpPass = true;
         break;
       }
     }
+    if (gpFire && !gpPrevFire) triggerFireTap();
+    if (gpPass && !gpPrevPass) triggerInstantPass();
+    gpPrevFire = gpFire;
+    gpPrevPass = gpPass;
+    fireHeld = fireHeld || gpFire;
 
-    if (fire) fireHoldFrames = Math.min(14, fireHoldFrames + 1);
+    // Resolve fire output:
+    // 1. Dedicated instant-PASS pulse: 2 frames HIGH + 2 frames LOW => always DoPass(), never shoots.
+    // 2. Standard SWOS 1-button Fire: 2-frame tap latch guarantees even a 15ms tap hits OpenSWOS's
+    //    alternating 25 Hz Player 1 poll, while holding >= 9 frames charges an authentic curved shot.
+    let outFire = 0;
+    if (passPulse > 0) {
+      outFire = 1;
+      passPulse--;
+      if (passPulse === 0) passRelease = 2;
+    } else if (passRelease > 0) {
+      outFire = 0;
+      passRelease--;
+    } else if (fireTapLatch > 0) {
+      outFire = 1;
+      fireTapLatch--;
+    } else if (fireHeld) {
+      outFire = 1;
+    }
+
+    if (prevOutFire === 1 && outFire === 0) {
+      fireReleaseGrace = 2;
+    } else if (fireReleaseGrace > 0) {
+      fireReleaseGrace--;
+    }
+    prevOutFire = outFire;
+
+    if (outFire) fireHoldFrames = Math.min(14, fireHoldFrames + 1);
     else fireHoldFrames = 0;
 
-    return { dir: encode8Way(up, down, left, right), fire: fire ? 1 : 0 };
+    let dir = encode8Way(up, down, left, right);
+    if (dir >= 0) {
+      lastAimDir = dir;
+    } else if (lastState && lastState.c1 >= 0) {
+      // OpenSWOS aborts DoPass() / PlayerKickingBall() if direction == -1 on the poll frame.
+      // Preserve last aim / player facing while pressing Fire OR during the 2-frame pass release
+      // window (only while still in possession or at a restart so neutral-stick shot aftertouch stays pure).
+      const hasBallOrRestart = lastState.hb1 || lastState.gspl !== 100;
+      if (outFire === 1 || (fireReleaseGrace > 0 && hasBallOrRestart)) {
+        const me = lastState.p1[lastState.c1];
+        const facing = me && me.dir >= 0 && me.dir <= 7 ? me.dir : 0;
+        dir = lastAimDir >= 0 ? lastAimDir : facing;
+      }
+    }
+
+    lastHumanDir = dir;
+    return { dir, fire: outFire };
   }
 
   function stepOneFrame() {
@@ -415,6 +492,7 @@ export function createSwosArena({
         showXray,
         isHumanP1: mode === "human",
         humanChargeRatio: mode === "human" && fireHoldFrames > 0 ? Math.min(1, fireHoldFrames / 9) : 0,
+        humanAimDir: mode === "human" ? lastHumanDir : -1,
       });
     }
   }
@@ -422,6 +500,7 @@ export function createSwosArena({
   // Keyboard handling — only intercepts arrows/Space when actively playing YOU vs AI!
   function onKeyDown(ev) {
     if (destroyed) return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const tag = (ev.target && ev.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
@@ -455,8 +534,15 @@ export function createSwosArena({
     else if (code === "ArrowDown" || code === "KeyS") keys.down = true;
     else if (code === "ArrowLeft" || code === "KeyA") keys.left = true;
     else if (code === "ArrowRight" || code === "KeyD") keys.right = true;
-    else if (code === "Space" || code === "KeyZ" || code === "KeyJ" || code === "Enter") keys.fire = true;
-    else handled = false;
+    else if (code === "Space" || code === "KeyZ" || code === "KeyJ" || code === "Enter") {
+      if (!keys.fire && !ev.repeat) triggerFireTap();
+      keys.fire = true;
+    } else if (code === "KeyC" || code === "KeyK" || code === "ShiftLeft" || code === "ShiftRight") {
+      if (!keys.pass && !ev.repeat) triggerInstantPass();
+      keys.pass = true;
+    } else {
+      handled = false;
+    }
 
     if (handled) {
       ev.preventDefault();
@@ -471,11 +557,17 @@ export function createSwosArena({
     else if (code === "ArrowLeft" || code === "KeyA") keys.left = false;
     else if (code === "ArrowRight" || code === "KeyD") keys.right = false;
     else if (code === "Space" || code === "KeyZ" || code === "KeyJ" || code === "Enter") keys.fire = false;
+    else if (code === "KeyC" || code === "KeyK" || code === "ShiftLeft" || code === "ShiftRight") keys.pass = false;
   }
 
   function onBlur() {
-    keys.up = keys.down = keys.left = keys.right = keys.fire = false;
-    touch.up = touch.down = touch.left = touch.right = touch.fire = false;
+    keys.up = keys.down = keys.left = keys.right = keys.fire = keys.pass = false;
+    touch.up = touch.down = touch.left = touch.right = touch.fire = touch.pass = false;
+    fireTapLatch = 0;
+    passPulse = 0;
+    passRelease = 0;
+    fireReleaseGrace = 0;
+    prevOutFire = 0;
   }
 
   // Bind UI controls
@@ -496,6 +588,7 @@ export function createSwosArena({
   rootEl.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button");
     if (!btn) return;
+    if (ev.detail > 0) btn.blur();
 
     if (btn.id === "arenaStartHuman") {
       startGame("human");
@@ -600,6 +693,8 @@ export function createSwosArena({
       if (!el) return;
       const down = (ev) => {
         ev.preventDefault();
+        if (prop === "fire" && !touch.fire) triggerFireTap();
+        if (prop === "pass" && !touch.pass) triggerInstantPass();
         touch[prop] = true;
         audio.unlock();
         if (!started) startGame("human");
@@ -617,6 +712,7 @@ export function createSwosArena({
     bindTouch(touchEl.querySelector("[data-t='down']"), "down");
     bindTouch(touchEl.querySelector("[data-t='left']"), "left");
     bindTouch(touchEl.querySelector("[data-t='right']"), "right");
+    bindTouch(touchEl.querySelector("[data-t='pass']"), "pass");
     bindTouch(touchEl.querySelector("[data-t='fire']"), "fire");
   }
 

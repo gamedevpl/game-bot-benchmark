@@ -667,11 +667,12 @@ export function createSwosRenderer(canvas) {
   function drawBall(b, frame) {
     if (b.x > 900 || b.x < 0) return; // hidden during walk-on (1672, 449)
 
-    // Motion trail on hard kicks / curled shots
+    // Motion trail: golden arc on lofted/power shots, subtle crisp wisp on fast ground passes
     const spd = Math.hypot(b.dx, b.dy);
-    if (spd > 2.2) {
-      ballTrail.push({ x: b.x, y: b.y - b.z * 1.15, z: b.z });
-      if (ballTrail.length > 10) ballTrail.shift();
+    const isShotLike = b.z > 1.5 || spd > 3.6;
+    if (spd > 2.4 || b.z > 2) {
+      ballTrail.push({ x: b.x, y: b.y - b.z * 1.15, z: b.z, shot: isShotLike });
+      if (ballTrail.length > (isShotLike ? 10 : 5)) ballTrail.shift();
     } else if (ballTrail.length > 0) {
       ballTrail.shift();
     }
@@ -679,10 +680,13 @@ export function createSwosRenderer(canvas) {
     if (ballTrail.length > 1) {
       for (let i = 0; i < ballTrail.length; i++) {
         const pt = ballTrail[i];
-        const a = (i + 1) / (ballTrail.length + 1) * 0.35;
-        ctx.fillStyle = `rgba(255, 236, 170, ${a.toFixed(2)})`;
+        const frac = (i + 1) / (ballTrail.length + 1);
+        const a = frac * (pt.shot ? 0.38 : 0.16);
+        ctx.fillStyle = pt.shot
+          ? `rgba(255, 224, 130, ${a.toFixed(2)})`
+          : `rgba(220, 250, 245, ${a.toFixed(2)})`;
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 1.8 + (i / ballTrail.length) * 1.4, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, (pt.shot ? 1.8 : 1.2) + (i / ballTrail.length) * (pt.shot ? 1.4 : 0.7), 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -1076,12 +1080,70 @@ export function createSwosRenderer(canvas) {
     ctx.restore();
   }
 
+  /**
+   * Exact match for OpenSWOS GetClosestNonControlledPlayerInDirection(dir, team):
+   * returns the closest PL_NORMAL teammate within ±16/256 (±22.5°) of aimDir.
+   */
+  function findHumanPassTarget(state, aimDir) {
+    if (!state.hb1 || state.c1 < 0 || state.gspl !== 100) return null;
+    const me = state.p1[state.c1];
+    if (!me) return null;
+    const dir = (aimDir >= 0 && aimDir <= 7) ? aimDir : ((me.dir >= 0 && me.dir <= 7) ? me.dir : 0);
+    const targetAng = (dir << 5) & 255;
+    let best = null;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < 11; i++) {
+      if (i === state.c1) continue;
+      const pl = state.p1[i];
+      if (!pl || pl.sentOff || pl.state !== 0) continue;
+      const dx = pl.x - state.ball.x;
+      const dy = pl.y - state.ball.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < 9) continue;
+      let a = Math.atan2(dx, -dy);
+      if (a < 0) a += Math.PI * 2;
+      const fullDir = Math.round((a / (Math.PI * 2)) * 256) & 255;
+      const diff = (fullDir - targetAng) & 255;
+      if (diff >= 17 && diff <= 239) continue;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        best = pl;
+      }
+    }
+    return best;
+  }
+
+  function drawHumanPassLock(state, aimDir) {
+    const target = findHumanPassTarget(state, aimDir);
+    if (!target) return;
+    ctx.save();
+    // Subtle dotted pass lane from ball to locked teammate
+    ctx.setLineDash([3, 4]);
+    ctx.strokeStyle = "rgba(35, 245, 192, 0.34)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(state.ball.x, state.ball.y);
+    ctx.lineTo(target.x, target.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Soft pulsing cyan lock ring under receiver's feet
+    const pulse = 0.65 + 0.25 * Math.sin(state.frame * 0.28);
+    ctx.strokeStyle = `rgba(35, 245, 192, ${pulse.toFixed(2)})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(target.x, target.y + 1, 9, 5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function render(state, opts = {}) {
     const {
       xrays = null,
       showXray = true,
       isHumanP1 = true,
       humanChargeRatio = 0,
+      humanAimDir = -1,
     } = opts;
 
     if (goalBanner && goalBanner.ticks > 0) goalBanner.ticks--;
@@ -1142,7 +1204,10 @@ export function createSwosRenderer(canvas) {
     drawGoalBack(P_Y0, true, netShakeTop, state.frame);
     drawGoalBack(P_Y1, false, netShakeBot, state.frame);
 
-    // 4. Live AI X-Ray overlay (drawn right on the grass!)
+    // 4. Live AI X-Ray overlay & human pass-lock indicator (drawn right on the grass!)
+    if (isHumanP1) {
+      drawHumanPassLock(state, humanAimDir);
+    }
     if (showXray && xrays) {
       if (xrays.p1) drawXray(xrays.p1, kit1.accent);
       if (xrays.p2) drawXray(xrays.p2, kit2.accent);
